@@ -13,11 +13,11 @@
 
 ## 当前执行指针
 
-- **当前阶段**：v2.8.6 搜索弹窗修复与全栈安全加固发布
-- **当前任务**：在同一发布提交上完成 CI、版本发布、云端归档与 GHCR 镜像核验并部署上线；发布记录见下方
+- **当前阶段**：v2.8.6 已发布并完成 NAS 上线验证
+- **当前任务**：发布提交的 CI、Linux 下载包、main 与版本镜像及 NAS 部署均已核验完成
 - **下一任务（建议）**：在真实部署中核对长列表搜索订阅弹窗、自动追更与安全策略表现
 - **后续阶段**：保持单实例安全模型与 JSON 单写；未经明确需求不启动多用户、SQLite 或第二 Provider
-- **当前发布基线**：v2.8.6（承接 v2.8.5，数据和 API 契约不变；[升级指南](upgrade-v2.8.6.md)）
+- **当前发布基线**：v2.8.6（[正式 Release](https://github.com/hellomrli/my-media-sub/releases/tag/v2.8.6)；tag 指向 `13a9c7bdbcb7343f9c5b8afabfec0ec43bdfcfab`，数据和 API 契约不变；[升级指南](upgrade-v2.8.6.md)）
 - **工作树状态**：工作分支为 `main`；以 `git status --short --branch` 为准，历史阶段交接记录保留在下方作审计
 
 > **本轮评审的完整清单与后续待办见
@@ -34,7 +34,9 @@
 - [x] 完成 PR #21 合并：彻底修复搜索预览/订阅弹窗随结果列表偏移的问题并统一弹窗栈，加固认证限流、Host 校验、SSRF DNS 钉死、自更新安全、跨平台编译、连接池复用、日志脱敏与异步阻塞 I/O。详见 [CHANGELOG](../CHANGELOG.md) 和[升级指南](upgrade-v2.8.6.md)。
 - [x] 应用、OpenAPI、静态资源与发布文档对齐至 `2.8.6`，PWA 缓存代次为 `v2.8.6-modal-fix-1`。备份格式、API 契约和 Store schema 不变。
 - [x] 定点升级 `serde_json 1.0.157` 修复 `RUSTSEC-2026-0649` / `0650` / `0659`，并刷新已撤回的 `serde` / `pin-project-lite` / `ecdsa`，依赖审计零例外通过。
-- [ ] 核验该提交的 main CI、GitHub Release、实际下载包、GHCR 版本镜像及 NAS 部署状态。
+- [x] [main CI](https://github.com/hellomrli/my-media-sub/actions/runs/51934185357) 的 Rust、MSRV 和 Docker 构建 / 启动测试全部通过；[主线镜像](https://github.com/hellomrli/my-media-sub/actions/runs/51935676900)、[Release](https://github.com/hellomrli/my-media-sub/actions/runs/51935710149) 与[版本镜像](https://github.com/hellomrli/my-media-sub/actions/runs/51935710264) 全部成功。
+- [x] GitHub Release `v2.8.6` 为正式非草稿 / 非预发布版本；Linux x86_64 归档 `my-media-sub-v2.8.6-linux-x86_64.tar.gz` 为 9,539,614 字节，资产 SHA-256 `0340e6f4910d343188e57c7e34f34fbc25ecaf4a30b7fad5adec1713a1698580`（本次无 `.minisig`）。
+- [x] GHCR `ghcr.io/hellomrli/my-media-sub:latest`（与 `2.8.6` / `v2.8.6` / `2.8`）摘要 `sha256:008437ecb60701af37eee16adbe77d9e37ede17e81060219de0c2fc8b474f69b`，镜像标签版本 `2.8.6`、源码提交 `13a9c7bdbcb7343f9c5b8afabfec0ec43bdfcfab`；NAS 容器已备份并更新为 `healthy`。
 
 ---
 
