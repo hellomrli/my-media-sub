@@ -466,14 +466,17 @@ impl Subscription {
     ///
     /// 集合语义（`season_list` 非空）返回集合；否则返回 `season..=season_end`
     /// 连续区间。跳季订阅（如只订 S1+S3）在集合语义下不会放行中间的 S2。
+    /// 始终钳制在 1..=99，防御异常持久化或外部导入数据触发超大区间分配 OOM。
     pub fn season_numbers(&self) -> Vec<i32> {
         if let Some(list) = self.season_list.as_ref().filter(|list| !list.is_empty()) {
-            let mut seasons = list.clone();
+            let mut seasons: Vec<i32> = list.iter().copied().map(|s| s.clamp(1, 99)).collect();
             seasons.sort_unstable();
             seasons.dedup();
             return seasons;
         }
-        (self.season_start()..=self.season_end_inclusive()).collect()
+        let start = self.season_start().clamp(1, 99);
+        let end = self.season_end_inclusive().clamp(start, 99);
+        (start..=end).collect()
     }
 
     /// 订阅是否覆盖指定季号。

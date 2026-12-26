@@ -48,66 +48,14 @@ async fn browser_push_status(
     }))
 }
 
-/// 判断 HTTPS 端点是否指向私网/本机/回环/链路本地地址。IP 字面量直接判断；
-/// 域名则解析全部地址，任一命中私网即拒绝，解析失败按不安全处理。
+/// 判断 HTTPS 端点是否指向私网/本机/回环/链路本地地址（失败关闭）。
 async fn endpoint_is_private(endpoint: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(endpoint) else {
-        return true;
-    };
-    let Some(host) = url.host_str().map(str::to_owned) else {
-        return true;
-    };
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return is_private_ip(&ip);
-    }
-    let result = match tokio::net::lookup_host((host.as_str(), 443)).await {
-        Ok(addresses) => addresses
-            .into_iter()
-            .any(|address| is_private_ip(&address.ip())),
-        Err(_) => true,
-    };
-    result
+    crate::clients::http_pool::endpoint_is_private(endpoint).await
 }
 
+#[cfg(test)]
 fn is_private_ip(ip: &std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => is_private_v4(v4),
-        std::net::IpAddr::V6(v6) => {
-            // IPv4-mapped 地址（`::ffff:127.0.0.1`、`::ffff:a9fe:a9fe`）必须按
-            // 内层 v4 判定：`Ipv6Addr::is_loopback()` 对 `::ffff:127.0.0.1` 返回
-            // false，旧实现因此会放行一个实际指向回环的端点。
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_private_v4(&v4);
-            }
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_unique_local()
-                || v6.is_unicast_link_local()
-                // 组播以及可解出内层 v4 的隧道地址同样按不安全处理
-                || v6.is_multicast()
-                || v6.to_ipv4().is_some_and(|v4| is_private_v4(&v4))
-        }
-    }
-}
-
-fn is_private_v4(v4: &std::net::Ipv4Addr) -> bool {
-    let octets = v4.octets();
-    v4.is_private()
-        || v4.is_loopback()
-        || v4.is_link_local()
-        || v4.is_unspecified()
-        || v4.is_broadcast()
-        || v4.is_documentation()
-        // 0.0.0.0/8 "this network"
-        || octets[0] == 0
-        // CGNAT 100.64.0.0/10（运营商级 NAT，常映射到内网服务）
-        || (octets[0] == 100 && (octets[1] & 0xc0) == 64)
-        // 192.0.0.0/24 IETF 协议分配
-        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
-        // 198.18.0.0/15 基准测试网段
-        || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
-        // 224.0.0.0/4 组播与 240.0.0.0/4 保留
-        || octets[0] >= 224
+    crate::clients::http_pool::is_private_ip(ip)
 }
 
 async fn subscribe_browser_push(
@@ -116,7 +64,9 @@ async fn subscribe_browser_push(
 ) -> Result<Json<Response<BrowserPushStatus>>> {
     if !request.endpoint.starts_with("https://")
         || request.endpoint.len() > 2048
+        || request.p256dh.trim().is_empty()
         || request.p256dh.len() > 256
+        || request.auth.trim().is_empty()
         || request.auth.len() > 128
     {
         return Err(crate::error::AppError::Validation(

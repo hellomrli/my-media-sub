@@ -100,18 +100,29 @@ async fn set_job_priority(
     )))
 }
 
+/// 允许同时保持的后台任务 SSE 连接硬上限，防止前端异常重连或恶意建连耗尽内存。
+const MAX_SSE_CONNECTIONS: usize = 32;
+static SSE_SEMAPHORE: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_SSE_CONNECTIONS)));
+
 async fn job_events(
     State(state): State<Arc<JobState>>,
 ) -> Result<Sse<impl tokio_stream::Stream<Item = std::result::Result<Event, Infallible>>>> {
+    let permit = SSE_SEMAPHORE
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| AppError::RateLimited("实时事件连接数已达上限，请稍后重试".to_string()))?;
+    // 必须先订阅广播再读全量快照，避免两者间隙内的任务变更永久丢失。
+    let mut updates = BroadcastStream::new(state.store.subscribe());
     let snapshot = state.store.list().await;
     let snapshot_data = serde_json::to_string(&snapshot).unwrap_or_else(|_| "[]".to_string());
-    let mut updates = BroadcastStream::new(state.store.subscribe());
 
     // 事件经由 channel 转发，而不是直接把广播流交给 Sse：这样关闭开始时可以主动
     // 结束这条流。SSE 永远不会自己结束，而 axum 的优雅关闭要等所有在途连接收尾，
     // 否则在线升级重启会被浏览器里开着的这条连接永久卡住。
     let (sender, receiver) = tokio::sync::mpsc::channel(SSE_CHANNEL_CAPACITY);
     tokio::spawn(async move {
+        let _permit = permit;
         if sender
             .send(Ok(Event::default().event("snapshot").data(snapshot_data)))
             .await

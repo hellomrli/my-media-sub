@@ -1823,6 +1823,110 @@ async fn valid_credentials_bypass_auth_rate_limit() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 回归测试：高频暴力破解达到硬上限（20 次/60s）后，即使后续猜中正确密码也会在校验前直接 429 拦截。
+#[tokio::test]
+async fn brute_force_exceeding_hard_cap_is_blocked_before_credential_check() {
+    let (ctx, dir) = test_context().await;
+    let app = create_app(ctx);
+    let attacker = "192.0.2.88";
+
+    for _ in 0..20 {
+        let request = Request::builder()
+            .uri("/api/subscriptions")
+            .header(header::AUTHORIZATION, basic_auth_header("admin", "wrong"))
+            .header("x-forwarded-for", attacker)
+            .body(Body::empty())
+            .unwrap();
+        status(&app, request).await;
+    }
+
+    let guessed = Request::builder()
+        .uri("/api/subscriptions")
+        .header(
+            header::AUTHORIZATION,
+            basic_auth_header("admin", "test-secret-pw"),
+        )
+        .header("x-forwarded-for", attacker)
+        .body(Body::empty())
+        .unwrap();
+    let (code, headers, body) = json_response(&app, guessed).await;
+    assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["error"], "auth_rate_limited");
+    assert!(
+        headers.contains_key("x-content-type-options"),
+        "429 响应也必须携带安全响应头"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 回归测试：401/403 响应必须经过 security_headers 中间件携带安全响应头与 HSTS；
+/// 且 Host 拒绝返回专用错误码 host_forbidden。
+#[tokio::test]
+async fn auth_and_host_rejections_carry_security_headers() {
+    let (ctx, dir) = test_context().await;
+    ctx.settings_store
+        .update(|settings| {
+            settings.hsts_enabled = true;
+            settings.allowed_hosts = vec!["localhost".to_string()];
+        })
+        .await
+        .unwrap();
+    let app = create_app(ctx);
+
+    let unauth = Request::builder()
+        .uri("/api/subscriptions")
+        .header(header::HOST, "localhost:56001")
+        .body(Body::empty())
+        .unwrap();
+    let (code, headers, _) = json_response(&app, unauth).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        headers
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        headers
+            .get("strict-transport-security")
+            .and_then(|v| v.to_str().ok()),
+        Some("max-age=31536000")
+    );
+
+    let bad_host = Request::builder()
+        .uri("/api/subscriptions")
+        .header(header::HOST, "evil.example")
+        .body(Body::empty())
+        .unwrap();
+    let (code, headers, body) = json_response(&app, bad_host).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "host_forbidden");
+    assert_eq!(
+        headers.get("x-frame-options").and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 回归测试：Telegram Webhook 先验密再解析 JSON，畸形 JSON 在密钥错误时必须同样返回 404（无状态码预言机）。
+#[tokio::test]
+async fn telegram_webhook_checks_secret_before_json_deserialization() {
+    let (ctx, dir) = test_context().await;
+    let app = create_app(ctx);
+
+    let malformed = Request::builder()
+        .method(Method::POST)
+        .uri("/api/telegram/webhook/wrong-secret")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{not-valid-json"))
+        .unwrap();
+    assert_eq!(status(&app, malformed).await, StatusCode::NOT_FOUND);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn backup_export_preview_and_diagnostics_are_available() {
     let (ctx, dir) = test_context().await;
@@ -2116,7 +2220,7 @@ async fn automation_token_scopes_rotate_and_revoke() {
     );
     assert_eq!(
         status(&app, bearer("/api/diagnostics")).await,
-        StatusCode::UNAUTHORIZED
+        StatusCode::FORBIDDEN
     );
     let revoked = json_body(&app, auth_delete("/api/automation-token")).await;
     assert!(revoked["data"]["revoked_at"].as_i64().is_some());
@@ -2403,7 +2507,7 @@ async fn quark_signin_automation_scope_is_minimal_and_bot_compatible() {
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .body(Body::empty())
         .unwrap();
-    assert_eq!(status(&app, subscriptions).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status(&app, subscriptions).await, StatusCode::FORBIDDEN);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -2488,7 +2592,7 @@ async fn update_endpoints_are_closed_to_automation_tokens() {
             .unwrap();
         assert_eq!(
             status(&app, bearer).await,
-            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
             "{method} {uri} 不得对自动化 Token 开放"
         );
     }

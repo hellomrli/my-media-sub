@@ -186,7 +186,28 @@ async fn build_snapshot(context: &AppContext) -> Result<DiagnosticsSnapshot> {
     let automation_event_count = context.automation_event_store.count().await;
     let backups = context.backup_service.list_stored_backups().await?;
     let latest_backup_verification = context.backup_service.latest_verification().await?;
-    let files = diagnostic_file_sizes(context.backup_service.data_dir())?;
+    let data_dir_owned = context.backup_service.data_dir().to_path_buf();
+    let expected_notifications = notifications.len();
+    let expected_jobs = jobs.len();
+    let (files, filesystem, data_consistency) = tokio::task::spawn_blocking(move || {
+        let files = diagnostic_file_sizes(&data_dir_owned)?;
+        let filesystem = filesystem_diagnostics(&data_dir_owned);
+        let data_consistency = data_consistency_diagnostics(
+            &data_dir_owned,
+            &[
+                ("settings", None),
+                ("subscriptions", Some(subscriptions)),
+                ("notifications", Some(expected_notifications)),
+                ("jobs", Some(expected_jobs)),
+                ("automation_events", Some(automation_event_count)),
+                ("automation-token", None),
+                ("telegram_bot", None),
+            ],
+        );
+        Ok::<_, AppError>((files, filesystem, data_consistency))
+    })
+    .await
+    .map_err(|error| AppError::Internal(format!("诊断磁盘采集任务失败: {error}")))??;
     let total_bytes = files.values().copied().sum();
     let largest_store_bytes = files.values().copied().max().unwrap_or(0);
     let queued = jobs
@@ -238,20 +259,7 @@ async fn build_snapshot(context: &AppContext) -> Result<DiagnosticsSnapshot> {
         );
     }
 
-    let data_dir = context.backup_service.data_dir();
-    let filesystem = filesystem_diagnostics(data_dir);
     let timezone = timezone_diagnostics();
-    let data_consistency = data_consistency_diagnostics(
-        data_dir,
-        &[
-            ("settings", None),
-            ("subscriptions", Some(subscriptions)),
-            ("notifications", Some(notifications.len())),
-            ("jobs", Some(jobs.len())),
-            ("automation_events", Some(automation_event_count)),
-            ("telegram_bot", None),
-        ],
-    );
     let dns = dns_diagnostics(&settings).await;
     let recommendations =
         diagnostic_recommendations(&filesystem, &timezone, &dns, &data_consistency);
@@ -331,9 +339,7 @@ async fn build_snapshot(context: &AppContext) -> Result<DiagnosticsSnapshot> {
 fn filesystem_diagnostics(data_dir: &std::path::Path) -> FilesystemDiagnostics {
     let data_dir_exists = data_dir.is_dir();
     let readable = data_dir_exists && std::fs::read_dir(data_dir).is_ok();
-    let writable_hint = std::fs::metadata(data_dir)
-        .map(|metadata| permission_has_write_bit(&metadata.permissions()))
-        .unwrap_or(false);
+    let writable_hint = directory_is_writable_hint(data_dir);
     let (total_bytes, available_bytes) = filesystem_space(data_dir)
         .map(|(total, available)| (Some(total), Some(available)))
         .unwrap_or((None, None));
@@ -352,14 +358,20 @@ fn filesystem_diagnostics(data_dir: &std::path::Path) -> FilesystemDiagnostics {
 }
 
 #[cfg(unix)]
-fn permission_has_write_bit(permissions: &std::fs::Permissions) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    permissions.mode() & 0o222 != 0
+fn directory_is_writable_hint(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `cpath` is a valid NUL-terminated path string.
+    unsafe { libc::access(cpath.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
 }
 
 #[cfg(not(unix))]
-fn permission_has_write_bit(permissions: &std::fs::Permissions) -> bool {
-    !permissions.readonly()
+fn directory_is_writable_hint(path: &std::path::Path) -> bool {
+    std::fs::metadata(path)
+        .map(|metadata| !metadata.permissions().readonly())
+        .unwrap_or(false)
 }
 
 #[cfg(unix)]
@@ -499,51 +511,74 @@ fn quarantine_file_count(data_dir: &std::path::Path, store: &str) -> usize {
 }
 
 async fn dns_diagnostics(settings: &crate::models::Settings) -> Vec<DnsDiagnostics> {
-    let mut hosts = BTreeSet::new();
+    // (实际解析主机, 诊断展示名)：对于 pansou_api_url 等受保护的自定义端点，
+    // 展示脱敏后的逻辑服务名而非真实域名，防止在诊断输出中泄露私密地址。
+    let mut targets: Vec<(String, String)> = Vec::new();
+    let mut seen_hosts = BTreeSet::new();
+    let mut push_target = |host: String, display: String| {
+        if seen_hosts.insert(host.clone()) {
+            targets.push((host, display));
+        }
+    };
     if !settings.quark_cookie.trim().is_empty() {
-        hosts.insert("pan.quark.cn".to_string());
+        push_target("pan.quark.cn".to_string(), "pan.quark.cn".to_string());
     }
     if !settings.tmdb_api_key.trim().is_empty() {
-        hosts.insert("api.themoviedb.org".to_string());
+        push_target(
+            "api.themoviedb.org".to_string(),
+            "api.themoviedb.org".to_string(),
+        );
     }
-    for url in [
-        settings.pansou_api_url.as_str(),
-        settings.aria2_rpc_url.as_str(),
-        settings.gotify_url.as_str(),
+    for (label, url) in [
+        ("pansou", settings.pansou_api_url.as_str()),
+        ("aria2", settings.aria2_rpc_url.as_str()),
+        ("gotify", settings.gotify_url.as_str()),
     ] {
         if let Ok(url) = reqwest::Url::parse(url) {
             if let Some(host) = url.host_str() {
-                hosts.insert(host.to_string());
+                push_target(host.to_string(), format!("{label} (configured)"));
             }
         }
     }
-    let mut results = Vec::new();
-    for host in hosts.into_iter().take(8) {
-        let started = std::time::Instant::now();
-        let lookup = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            tokio::net::lookup_host(format!("{host}:443")),
-        )
-        .await;
-        let (status, message) = match lookup {
-            Ok(Ok(mut addresses)) => {
-                if addresses.next().is_some() {
-                    ("ok", None)
-                } else {
-                    ("empty", Some("DNS 未返回地址".to_string()))
+
+    // 并发执行 DNS 探测（上限 8 项），避免串行最坏阻塞 24 秒。
+    let mut join_set = tokio::task::JoinSet::new();
+    for (index, (host, display)) in targets.into_iter().take(8).enumerate() {
+        join_set.spawn(async move {
+            let started = std::time::Instant::now();
+            let lookup = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                tokio::net::lookup_host(format!("{host}:443")),
+            )
+            .await;
+            let (status, message) = match lookup {
+                Ok(Ok(mut addresses)) => {
+                    if addresses.next().is_some() {
+                        ("ok", None)
+                    } else {
+                        ("empty", Some("DNS 未返回地址".to_string()))
+                    }
                 }
-            }
-            Ok(Err(error)) => ("failed", Some(error.to_string())),
-            Err(_) => ("timeout", Some("DNS 查询超过 3 秒".to_string())),
-        };
-        results.push(DnsDiagnostics {
-            host,
-            status,
-            latency_ms: started.elapsed().as_millis() as u64,
-            message,
+                Ok(Err(_)) => ("failed", Some("DNS 解析失败".to_string())),
+                Err(_) => ("timeout", Some("DNS 查询超过 3 秒".to_string())),
+            };
+            (
+                index,
+                DnsDiagnostics {
+                    host: display,
+                    status,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    message,
+                },
+            )
         });
     }
-    results
+    let mut indexed = Vec::new();
+    while let Some(Ok(item)) = join_set.join_next().await {
+        indexed.push(item);
+    }
+    indexed.sort_by_key(|(index, _)| *index);
+    indexed.into_iter().map(|(_, item)| item).collect()
 }
 
 fn diagnostic_recommendations(

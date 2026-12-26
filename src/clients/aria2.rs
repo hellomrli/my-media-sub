@@ -412,7 +412,7 @@ impl Aria2Client {
     where
         T: DeserializeOwned,
     {
-        let response = self
+        let mut response = self
             .client
             .post(self.rpc_url.trim())
             .json(&payload)
@@ -422,7 +422,17 @@ impl Aria2Client {
 
         let status = response.status();
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
+            let mut raw = Vec::new();
+            while raw.len() < 4096 {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => {
+                        let remaining = 4096 - raw.len();
+                        raw.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                    }
+                    _ => break,
+                }
+            }
+            let body = String::from_utf8_lossy(&raw);
             let detail = body.trim();
             return Err(AppError::Http(if detail.is_empty() {
                 format!("Aria2 HTTP 状态异常: {}", status)

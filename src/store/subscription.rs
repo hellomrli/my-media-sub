@@ -385,6 +385,10 @@ impl SubscriptionStore {
             let mut updated = 0;
             let mut skipped = 0;
             for mut item in incoming {
+                item.normalize_season_range();
+                if item.id.trim().is_empty() {
+                    item.id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+                }
                 let conflict = snapshot.iter().position(|current| {
                     current.id == item.id
                         || (current.url == item.url && current.title == item.title)

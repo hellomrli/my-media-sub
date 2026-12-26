@@ -1,5 +1,13 @@
 use super::*;
 
+/// 升级压缩包不可逾越的硬体积上限（256 MiB），不完全信任外部 Release JSON 声明的 size。
+const MAX_HARD_UPDATE_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
+/// 校验文件 / 签名文件的最大允许体积（64 KiB）。
+const MAX_SMALL_ASSET_BYTES: usize = 64 * 1024;
+/// 归档成员最大数量与解压总字节硬上限，防御 gzip bomb / 文件数 DoS。
+const MAX_ARCHIVE_MEMBERS: usize = 4_096;
+const MAX_EXTRACTED_BYTES: u64 = 512 * 1024 * 1024;
+
 pub(super) async fn download_asset(url: &str, path: &Path, expected_size: u64) -> Result<()> {
     set_update_progress(10, "download", "正在连接 Release 下载地址");
     ensure_allowed_update_url(url)?;
@@ -12,22 +20,18 @@ pub(super) async fn download_asset(url: &str, path: &Path, expected_size: u64) -
         .await?
         .error_for_status()?;
 
+    let max_bytes = expected_size
+        .saturating_mul(MAX_UPDATE_PACKAGE_BYTES)
+        .clamp(64 * 1024 * 1024, MAX_HARD_UPDATE_PACKAGE_BYTES);
     let fallback_total_bytes = (expected_size > 0).then_some(expected_size);
     let total_bytes = response.content_length().or(fallback_total_bytes);
     if let Some(total) = total_bytes {
-        if total
-            > expected_size
-                .saturating_mul(MAX_UPDATE_PACKAGE_BYTES)
-                .max(64 * 1024 * 1024)
-        {
+        if total > max_bytes {
             return Err(AppError::Validation(
                 "升级包体积异常，已取消下载".to_string(),
             ));
         }
     }
-    let max_bytes = expected_size
-        .saturating_mul(MAX_UPDATE_PACKAGE_BYTES)
-        .max(64 * 1024 * 1024);
     let mut downloaded_bytes = 0u64;
     let mut file = tokio::fs::File::create(path)
         .await
@@ -57,13 +61,30 @@ pub(super) async fn download_asset(url: &str, path: &Path, expected_size: u64) -
 
 pub(super) async fn download_asset_bytes(url: &str) -> Result<Vec<u8>> {
     ensure_allowed_update_url(url)?;
-    let response = http_pool::update_client()
+    let mut response = http_pool::update_client()
         .get(url)
         .header(reqwest::header::USER_AGENT, "my-media-sub-self-update")
         .send()
         .await?
         .error_for_status()?;
-    Ok(response.bytes().await?.to_vec())
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_SMALL_ASSET_BYTES as u64)
+    {
+        return Err(AppError::Validation(
+            "校验或签名文件体积异常，已拒绝下载".to_string(),
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_SMALL_ASSET_BYTES {
+            return Err(AppError::Validation(
+                "校验或签名文件体积异常，已拒绝下载".to_string(),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /// 下载前校验 URL 的主机在白名单内。
@@ -85,11 +106,11 @@ pub(super) fn ensure_allowed_update_url(url: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn verify_sha256(
+pub(super) async fn verify_sha256_and_read(
     path: &Path,
     asset_name: &str,
     checksum_content: &[u8],
-) -> Result<()> {
+) -> Result<Vec<u8>> {
     let expected = parse_sha256_checksum(checksum_content, asset_name)
         .ok_or_else(|| AppError::Validation("SHA256 校验文件格式无效".to_string()))?;
     let bytes = tokio::fs::read(path)
@@ -105,7 +126,7 @@ pub(super) async fn verify_sha256(
         return Err(AppError::Validation("升级包 SHA256 校验失败".to_string()));
     }
 
-    Ok(())
+    Ok(bytes)
 }
 
 pub(super) fn parse_sha256_checksum(content: &[u8], asset_name: &str) -> Option<String> {
@@ -204,25 +225,44 @@ pub(super) fn verify_archive_members(archive_path: &Path) -> Result<()> {
     }
     let listing = String::from_utf8_lossy(&list.stdout);
     let mut member_count = 0usize;
+    let mut total_extracted_bytes = 0u64;
     for line in listing.lines() {
-        // GNU tar 冗长列表格式：`permissions owner/group size date name [-> target]`。
-        // 符号链接行含 ` -> `，需额外校验链接目标不逃逸。
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // 只允许普通文件（'-'）和目录（'d'）；一律拒绝符号链接（'l'）、硬链接（'h'）、
+        // 块/字符设备与 FIFO，彻底阻断链接逃逸（包括 `name link to target` 形态的硬链接）。
+        let kind = trimmed.as_bytes()[0];
+        if !matches!(kind, b'-' | b'd') {
+            return Err(AppError::Validation(format!(
+                "升级包包含不允许的条目类型（仅支持普通文件与目录）: {:?}",
+                line
+            )));
+        }
+        if let Some(size_str) = trimmed.split_whitespace().nth(2) {
+            if let Ok(size) = size_str.parse::<u64>() {
+                total_extracted_bytes = total_extracted_bytes.saturating_add(size);
+                if total_extracted_bytes > MAX_EXTRACTED_BYTES {
+                    return Err(AppError::Validation(
+                        "升级包解压后总大小超出安全上限".to_string(),
+                    ));
+                }
+            }
+        }
         let (name, target) = parse_tar_listing_line(line);
-        if !is_safe_member_path(name) {
+        if !is_safe_member_path(name) || target.is_some() {
             return Err(AppError::Validation(format!(
                 "升级包包含不安全路径: {:?}",
                 line
             )));
         }
-        if let Some(target) = target {
-            if !is_safe_member_path(target) {
-                return Err(AppError::Validation(format!(
-                    "升级包包含逃逸链接目标: {:?}",
-                    line
-                )));
-            }
-        }
         member_count += 1;
+        if member_count > MAX_ARCHIVE_MEMBERS {
+            return Err(AppError::Validation(
+                "升级包文件数量超出安全上限".to_string(),
+            ));
+        }
     }
     if member_count == 0 {
         return Err(AppError::Validation("升级包为空".to_string()));
@@ -285,6 +325,22 @@ pub(super) fn ensure_extracted_inside(output_dir: &Path) -> Result<()> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                offenders.push(path);
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                offenders.push(path);
+                continue;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.is_file() && meta.nlink() > 1 {
+                    offenders.push(path);
+                    continue;
+                }
+            }
             let canonical = match path.canonicalize() {
                 Ok(canonical) => canonical,
                 Err(_) => {
@@ -296,7 +352,7 @@ pub(super) fn ensure_extracted_inside(output_dir: &Path) -> Result<()> {
                 offenders.push(path);
                 continue;
             }
-            if path.is_dir() {
+            if meta.is_dir() {
                 stack.push(path);
             }
         }

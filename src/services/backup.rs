@@ -444,12 +444,27 @@ impl BackupService {
     }
 
     pub async fn preview(&self, archive: &BackupArchive) -> Result<BackupPreview> {
-        validate_archive(archive, self.policy.max_archive_bytes)
+        self.preview_owned(archive.clone()).await
+    }
+
+    pub async fn preview_owned(&self, archive: BackupArchive) -> Result<BackupPreview> {
+        let max_bytes = self.policy.max_archive_bytes;
+        tokio::task::spawn_blocking(move || validate_archive(&archive, max_bytes))
+            .await
+            .map_err(|error| AppError::Internal(format!("预览备份任务异常退出: {error}")))?
     }
 
     pub async fn restore(
         &self,
         archive: &BackupArchive,
+        confirmation: &str,
+    ) -> Result<RestoreResult> {
+        self.restore_owned(archive.clone(), confirmation).await
+    }
+
+    pub async fn restore_owned(
+        &self,
+        archive: BackupArchive,
         confirmation: &str,
     ) -> Result<RestoreResult> {
         if confirmation != "RESTORE DATA" {
@@ -458,48 +473,62 @@ impl BackupService {
             ));
         }
         let _guard = self.operation_lock.lock().await;
-        validate_archive(archive, self.policy.max_archive_bytes)?;
+        let max_bytes = self.policy.max_archive_bytes;
+        let archive = tokio::task::spawn_blocking(move || -> Result<BackupArchive> {
+            validate_archive(&archive, max_bytes)?;
+            Ok(archive)
+        })
+        .await
+        .map_err(|error| AppError::Internal(format!("校验备份任务异常退出: {error}")))??;
 
         // Snapshot is created before any business file is replaced.
         let current = self.export_archive().await?;
-        let unique = uuid::Uuid::new_v4().simple().to_string();
-        let snapshot_name = format!("backup-{}-pre-restore-{}.json", unix_now(), &unique[..8]);
-        let snapshot_path = self.backup_dir.join(&snapshot_name);
-        let snapshot_bytes = serde_json::to_vec_pretty(&current)
-            .map_err(|error| AppError::Internal(format!("序列化恢复前快照失败: {error}")))?;
-        write_file_atomic(&snapshot_path, &snapshot_bytes, 0o600)?;
+        let data_dir = self.data_dir.clone();
+        let backup_dir = self.backup_dir.clone();
+        tokio::task::spawn_blocking(move || -> Result<RestoreResult> {
+            let unique = uuid::Uuid::new_v4().simple().to_string();
+            let snapshot_name = format!("backup-{}-pre-restore-{}.json", unix_now(), &unique[..8]);
+            let snapshot_path = backup_dir.join(&snapshot_name);
+            let snapshot_bytes = serde_json::to_vec_pretty(&current)
+                .map_err(|error| AppError::Internal(format!("序列化恢复前快照失败: {error}")))?;
+            write_file_atomic(&snapshot_path, &snapshot_bytes, 0o600)?;
 
-        let restart_plan = serde_json::json!({
-            "reason": "data_restore",
-            "created_at": unix_now(),
-            "snapshot": snapshot_name,
-        });
-        write_file_atomic(
-            &self.data_dir.join("restart-required.json"),
-            serde_json::to_vec_pretty(&restart_plan)?.as_slice(),
-            0o600,
-        )?;
-        // Never replace live Store files. Old workers may still persist their
-        // snapshots until shutdown; apply the archive before loading any Store
-        // in the next process instead.
-        let pending = PendingRestore {
-            archive: archive.clone(),
-            snapshot: snapshot_name.clone(),
-            started: false,
-        };
-        write_file_atomic(
-            &self.backup_dir.join(PENDING_RESTORE),
-            &serde_json::to_vec(&pending)?,
-            0o600,
-        )?;
-        Ok(RestoreResult {
-            restored_files: 0,
-            staged_files: archive.restorable_files().count(),
-            snapshot: snapshot_name,
-            restart_required: true,
-            message: "备份已校验并暂存；请重启服务，启动时将恢复备份。重启前的后续修改会被备份覆盖"
-                .to_string(),
+            let restart_plan = serde_json::json!({
+                "reason": "data_restore",
+                "created_at": unix_now(),
+                "snapshot": snapshot_name,
+            });
+            write_file_atomic(
+                &data_dir.join("restart-required.json"),
+                serde_json::to_vec_pretty(&restart_plan)?.as_slice(),
+                0o600,
+            )?;
+            let staged_files = archive.restorable_files().count();
+            // Never replace live Store files. Old workers may still persist their
+            // snapshots until shutdown; apply the archive before loading any Store
+            // in the next process instead.
+            let pending = PendingRestore {
+                archive,
+                snapshot: snapshot_name.clone(),
+                started: false,
+            };
+            write_file_atomic(
+                &backup_dir.join(PENDING_RESTORE),
+                &serde_json::to_vec(&pending)?,
+                0o600,
+            )?;
+            Ok(RestoreResult {
+                restored_files: 0,
+                staged_files,
+                snapshot: snapshot_name,
+                restart_required: true,
+                message:
+                    "备份已校验并暂存；请重启服务，启动时将恢复备份。重启前的后续修改会被备份覆盖"
+                        .to_string(),
+            })
         })
+        .await
+        .map_err(|error| AppError::Internal(format!("暂存恢复任务异常退出: {error}")))?
     }
 
     /// Call only during startup, before constructing Stores, workers or routes.

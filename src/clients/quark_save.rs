@@ -1,22 +1,22 @@
 use super::ensure_upstream_status;
-use crate::clients::http_pool::{client_builder, ObservedRequestBuilder};
+use crate::clients::http_pool::{self, ObservedRequestBuilder};
 use crate::error::{AppError, Result};
-use reqwest::header::{HeaderValue, SET_COOKIE};
+use reqwest::header::{HeaderMap, HeaderValue, SET_COOKIE};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
 const QUARK_API_BASE: &str = "https://drive.quark.cn/1/clouddrive";
 const QUARK_PC_API_BASE: &str = "https://drive-pc.quark.cn/1/clouddrive";
 const QUARK_MOBILE_API_BASE: &str = "https://drive-m.quark.cn/1/clouddrive";
 const QUARK_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.14.2 Chrome/112.0.5615.165 Electron/24.1.3.8 Safari/537.36 Channel/pckk_other_ch";
 
-/// 夸克转存客户端
+/// 夸克转存客户端（复用全局连接池，避免每次转存/浏览重复构建两个独立 HTTP/TLS 客户端）
 pub struct QuarkSaveClient {
     client: Client,
-    mobile_client: Client,
+    headers: HeaderMap,
+    mobile_headers: HeaderMap,
     cookie: String,
 }
 
@@ -91,7 +91,7 @@ pub struct QuarkStorageUsage {
 impl QuarkSaveClient {
     pub fn new(cookie: impl Into<String>) -> Self {
         let cookie = cookie.into();
-        let mut headers = reqwest::header::HeaderMap::new();
+        let mut headers = HeaderMap::new();
         headers.insert("User-Agent", HeaderValue::from_static(QUARK_USER_AGENT));
         headers.insert(
             "Accept",
@@ -111,24 +111,14 @@ impl QuarkSaveClient {
             }
         }
 
-        let client = client_builder()
-            .default_headers(headers)
-            .timeout(Duration::from_secs(20))
-            .build()
-            .expect("创建夸克转存 HTTP 客户端失败");
-
-        let mut mobile_headers = reqwest::header::HeaderMap::new();
+        let mut mobile_headers = HeaderMap::new();
         mobile_headers.insert("User-Agent", HeaderValue::from_static(QUARK_USER_AGENT));
         mobile_headers.insert("content-type", HeaderValue::from_static("application/json"));
-        let mobile_client = client_builder()
-            .default_headers(mobile_headers)
-            .timeout(Duration::from_secs(20))
-            .build()
-            .expect("创建夸克移动端 HTTP 客户端失败");
 
         Self {
-            client,
-            mobile_client,
+            client: http_pool::medium_client(),
+            headers,
+            mobile_headers,
             cookie,
         }
     }
@@ -190,6 +180,7 @@ impl QuarkSaveClient {
         let resp = self
             .client
             .get(&url)
+            .headers(self.headers.clone())
             .query(&all_params)
             .send_observed_idempotent("quark", "夸克 GET 请求")
             .await
@@ -223,6 +214,7 @@ impl QuarkSaveClient {
         let resp = self
             .client
             .post(&url)
+            .headers(self.headers.clone())
             .query(&[("pr", "ucpro"), ("fr", "pc")])
             .json(payload)
             .send_observed("quark")
@@ -287,8 +279,9 @@ impl QuarkSaveClient {
     async fn mobile_get(&self, path: &str, params: &QuarkMobileParams) -> Result<ApiResponse> {
         let url = format!("{}{}", QUARK_MOBILE_API_BASE, path);
         let response = self
-            .mobile_client
+            .client
             .get(&url)
+            .headers(self.mobile_headers.clone())
             .query(&[
                 ("pr", "ucpro"),
                 ("fr", "android"),
@@ -321,8 +314,9 @@ impl QuarkSaveClient {
     ) -> Result<ApiResponse> {
         let url = format!("{}{}", QUARK_MOBILE_API_BASE, path);
         let response = self
-            .mobile_client
+            .client
             .post(&url)
+            .headers(self.mobile_headers.clone())
             .query(&[
                 ("pr", "ucpro"),
                 ("fr", "android"),

@@ -68,7 +68,7 @@ async fn preview_backup(
     State(service): State<Arc<BackupService>>,
     Json(archive): Json<BackupArchive>,
 ) -> Result<impl IntoResponse> {
-    Ok(Json(ApiResponse::ok(service.preview(&archive).await?)))
+    Ok(Json(ApiResponse::ok(service.preview_owned(archive).await?)))
 }
 
 async fn restore_backup(
@@ -76,7 +76,7 @@ async fn restore_backup(
     Json(request): Json<RestoreRequest>,
 ) -> Result<Json<ApiResponse<RestoreResult>>> {
     let result = service
-        .restore(&request.archive, &request.confirmation)
+        .restore_owned(request.archive, &request.confirmation)
         .await?;
     Ok(Json(ApiResponse::with_message(
         result,
@@ -85,15 +85,17 @@ async fn restore_backup(
 }
 
 pub fn routes(service: Arc<BackupService>) -> Router {
+    let large_body_routes = Router::new()
+        .route("/api/backups/preview", post(preview_backup))
+        .route("/api/backups/restore", post(restore_backup))
+        .layer(DefaultBodyLimit::max(384 * 1024 * 1024));
     Router::new()
         .route("/api/backups", get(list_backups).post(create_backup))
         .route("/api/backups/export", get(export_backup))
-        .route("/api/backups/preview", post(preview_backup))
         .route(
             "/api/backups/verification",
             get(latest_verification).post(verify_latest_backup),
         )
-        .route("/api/backups/restore", post(restore_backup))
-        .layer(DefaultBodyLimit::max(384 * 1024 * 1024))
+        .merge(large_body_routes)
         .with_state(service)
 }

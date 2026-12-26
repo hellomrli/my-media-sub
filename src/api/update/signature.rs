@@ -51,21 +51,26 @@ const SIGNATURE_BODY_LEN: usize = 74;
 const ALG_PREHASHED: &[u8; 2] = b"ED";
 const ALG_DIRECT: &[u8; 2] = b"Ed";
 
+use std::sync::OnceLock;
+
 /// 从环境变量读取配置的公钥（base64）。
 ///
 /// 优先使用**编译期**固化的值：运行时环境变量可以被能修改服务配置的攻击者一并
 /// 改掉，而编译进二进制的公钥不能。
 fn configured_public_key() -> Option<&'static str> {
-    option_env!("SELF_UPDATE_PUBLIC_KEY")
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            // 运行时值必须泄漏成 'static 才能与上面的分支统一返回类型；
-            // 一次性的读取代价可忽略。
+    if let Some(compile_time) =
+        option_env!("SELF_UPDATE_PUBLIC_KEY").filter(|value| !value.trim().is_empty())
+    {
+        return Some(compile_time);
+    }
+    static RUNTIME_KEY: OnceLock<Option<String>> = OnceLock::new();
+    RUNTIME_KEY
+        .get_or_init(|| {
             std::env::var("SELF_UPDATE_PUBLIC_KEY")
                 .ok()
                 .filter(|value| !value.trim().is_empty())
-                .map(|value| &*Box::leak(value.into_boxed_str()))
         })
+        .as_deref()
 }
 
 /// 是否已配置签名公钥（即签名校验是否处于强制状态）。

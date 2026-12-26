@@ -50,6 +50,9 @@ struct Idempotent {
     result: ImportResult,
     created_at: i64,
 }
+const MAX_IMPORT_SUBSCRIPTIONS: usize = 2_000;
+const MAX_IDEMPOTENCY_RECORDS: usize = 1_024;
+
 static IDEMPOTENCY: LazyLock<Mutex<HashMap<String, Idempotent>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -61,20 +64,52 @@ async fn export(State(store): State<Arc<SubscriptionStore>>) -> Json<ApiResponse
         subscriptions: store.list().await,
     }))
 }
-fn validate(req: &ImportRequest) -> Result<()> {
+fn validate_and_normalize(req: &mut ImportRequest) -> Result<()> {
     if req.archive.format != "my-media-sub-subscriptions" || req.archive.version != 1 {
-        Err(AppError::Validation("不支持的订阅导入格式".into()))
-    } else if !matches!(req.strategy.as_str(), "skip" | "update" | "new_id") {
-        Err(AppError::Validation("导入策略无效".into()))
-    } else {
-        Ok(())
+        return Err(AppError::Validation("不支持的订阅导入格式".into()));
     }
+    if !matches!(req.strategy.as_str(), "skip" | "update" | "new_id") {
+        return Err(AppError::Validation("导入策略无效".into()));
+    }
+    if req.archive.subscriptions.len() > MAX_IMPORT_SUBSCRIPTIONS {
+        return Err(AppError::Validation(format!(
+            "单次最多导入 {} 条订阅",
+            MAX_IMPORT_SUBSCRIPTIONS
+        )));
+    }
+    for sub in &mut req.archive.subscriptions {
+        if sub.title.trim().is_empty() || sub.url.trim().is_empty() {
+            return Err(AppError::Validation(
+                "导入订阅缺少必填的 title 或 url".into(),
+            ));
+        }
+        if !sub.cloud_type.trim().is_empty() && sub.cloud_type != "quark" {
+            return Err(AppError::Validation(format!(
+                "不支持的网盘类型: {}",
+                sub.cloud_type
+            )));
+        }
+        if sub.cloud_type.trim().is_empty() {
+            sub.cloud_type = "quark".to_string();
+        }
+        sub.normalize_season_range();
+        if sub.check_history.len() > 200 {
+            sub.check_history.truncate(200);
+        }
+        if sub.source_switch_history.len() > 200 {
+            sub.source_switch_history.truncate(200);
+        }
+        if sub.previous_share_links.len() > 50 {
+            sub.previous_share_links.truncate(50);
+        }
+    }
+    Ok(())
 }
 async fn preview(
     State(store): State<Arc<SubscriptionStore>>,
-    Json(req): Json<ImportRequest>,
+    Json(mut req): Json<ImportRequest>,
 ) -> Result<Json<ApiResponse<ImportPreview>>> {
-    validate(&req)?;
+    validate_and_normalize(&mut req)?;
     let current = store.list().await;
     let conflicts = req
         .archive
@@ -96,9 +131,9 @@ async fn preview(
 async fn import(
     State(store): State<Arc<SubscriptionStore>>,
     headers: HeaderMap,
-    Json(req): Json<ImportRequest>,
+    Json(mut req): Json<ImportRequest>,
 ) -> Result<(StatusCode, Json<ApiResponse<ImportResult>>)> {
-    validate(&req)?;
+    validate_and_normalize(&mut req)?;
     if req.confirmation != "IMPORT SUBSCRIPTIONS" {
         return Err(AppError::Validation(
             "导入确认文本必须为 IMPORT SUBSCRIPTIONS".into(),
@@ -134,6 +169,15 @@ async fn import(
         updated,
         skipped,
     };
+    if records.len() >= MAX_IDEMPOTENCY_RECORDS && !records.contains_key(&key) {
+        if let Some(oldest_key) = records
+            .iter()
+            .min_by_key(|(_, entry)| entry.created_at)
+            .map(|(k, _)| k.clone())
+        {
+            records.remove(&oldest_key);
+        }
+    }
     records.insert(
         key,
         Idempotent {

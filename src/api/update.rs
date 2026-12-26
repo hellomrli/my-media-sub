@@ -262,21 +262,26 @@ async fn apply_update_inner(target_tag: Option<String>) -> Result<UpdateApplyRes
         .ok_or_else(|| AppError::NotFound("Release 中未找到 Linux x86_64 二进制包".to_string()))?;
     let checksum_asset = find_asset(&release.assets, "linux-x86_64.tar.gz.sha256")
         .ok_or_else(|| AppError::NotFound("Release 中未找到 SHA256 校验文件".to_string()))?;
-    // 签名文件（minisign 分离签名）。配置了公钥时它是**必需**的：
-    // 只有 SHA-256 的话，能篡改 Release 的攻击者可以同时替换载荷与校验和，
-    // 而载荷会被解包并覆盖运行中的二进制。
-    let signature_asset = find_asset(&release.assets, "linux-x86_64.tar.gz.minisig");
-    if signature::signature_verification_enabled() && signature_asset.is_none() {
-        return Err(AppError::Validation(
-            "已配置 SELF_UPDATE_PUBLIC_KEY，但该 Release 缺少 .minisig 签名文件；             拒绝在无法验证真实性时安装升级包"
-                .to_string(),
-        ));
-    }
-    if !signature::signature_verification_enabled() {
+    // 签名文件（minisign 分离签名）。仅在显式配置了公钥时要求并校验：
+    // 只有 SHA-256 的话，能篡改 Release 的攻击者可以同时替换载荷与校验和。
+    // 未配置公钥时绝不强行下载/验签 `.minisig`，避免发布端开始上传签名后
+    // 导致所有默认部署实例在线升级失败。
+    let signature_enabled = signature::signature_verification_enabled();
+    let signature_asset = if signature_enabled {
+        let found = find_asset(&release.assets, "linux-x86_64.tar.gz.minisig");
+        if found.is_none() {
+            return Err(AppError::Validation(
+                "已配置 SELF_UPDATE_PUBLIC_KEY，但该 Release 缺少 .minisig 签名文件；拒绝在无法验证真实性时安装升级包"
+                    .to_string(),
+            ));
+        }
+        found
+    } else {
         tracing::warn!(
-            "自更新仅校验 SHA-256：校验和与载荷来自同一个 Release，因此无法证明真实性。             建议设置 SELF_UPDATE_PUBLIC_KEY（最好在编译期固化）以启用分离签名校验，             详见 docs/docker-online-update.md"
+            "自更新仅校验 SHA-256：校验和与载荷来自同一个 Release，因此无法证明真实性。建议设置 SELF_UPDATE_PUBLIC_KEY（最好在编译期固化）以启用分离签名校验，详见 docs/docker-online-update.md"
         );
-    }
+        None
+    };
     let current_exe = std::env::current_exe()
         .map_err(|e| AppError::Internal(format!("无法定位当前二进制: {}", e)))?;
     let target_static_dir = crate::utils::static_dir();
@@ -333,7 +338,8 @@ async fn download_and_install_release(
     target_static_dir: &Path,
     backup_path: &Path,
 ) -> Result<()> {
-    let archive_path = work_dir.join(&asset.name);
+    // 使用固定安全文件名，避免外部 API JSON 中的 asset.name 包含路径分隔符导致写到 work_dir 外。
+    let archive_path = work_dir.join("release.tar.gz");
     set_update_progress(8, "checksum", "正在下载校验文件");
     let checksum_content = download_asset_bytes(&checksum_asset.browser_download_url).await?;
     // 签名文件在下载载荷**之前**取，这样签名缺失/非法时不必浪费一次大文件下载。
@@ -343,25 +349,28 @@ async fn download_and_install_release(
     };
     download_asset(&asset.browser_download_url, &archive_path, asset.size).await?;
     set_update_progress(69, "checksum", "正在校验升级包 SHA256");
-    verify_sha256(&archive_path, &asset.name, &checksum_content).await?;
-    // 完整性之后再校验真实性。顺序是刻意的：先确保字节完整（能给出「下载损坏」
-    // 这类可操作的错误），再确认它确实出自发布方。
+    let archive_bytes =
+        verify_sha256_and_read(&archive_path, &asset.name, &checksum_content).await?;
+    // 完整性之后再校验真实性，复用同一份内存字节避免重复全量读盘。
     if let Some(signature_bytes) = signature_content {
         set_update_progress(69, "signature", "正在校验升级包签名");
         let signature_text = String::from_utf8_lossy(&signature_bytes);
-        let archive_bytes = tokio::fs::read(&archive_path)
-            .await
-            .map_err(|error| AppError::Internal(format!("读取升级包以校验签名失败: {error}")))?;
         signature::verify_minisign(&archive_bytes, &signature_text)
             .map_err(|error| AppError::Validation(format!("升级包签名校验未通过: {error}")))?;
         tracing::info!("自更新产物签名校验通过（minisign / Ed25519）");
     }
+    drop(archive_bytes);
     set_update_progress(70, "extracting", "正在解压升级包");
     extract_archive(&archive_path, work_dir).await?;
     set_update_progress(82, "locating", "正在检查升级包内容");
-    let new_binary = find_binary(work_dir)
+    let scan_root = work_dir.to_path_buf();
+    let (new_binary, new_static_dir) =
+        tokio::task::spawn_blocking(move || (find_binary(&scan_root), find_static_dir(&scan_root)))
+            .await
+            .map_err(|e| AppError::Internal(format!("检查升级包内容失败: {}", e)))?;
+    let new_binary = new_binary
         .ok_or_else(|| AppError::Internal("升级包中未找到 my-media-sub 二进制".to_string()))?;
-    let new_static_dir = find_static_dir(work_dir)
+    let new_static_dir = new_static_dir
         .ok_or_else(|| AppError::Internal("升级包中未找到完整 static 目录".to_string()))?;
     set_update_progress(86, "assets", "正在暂存二进制和 WebUI 静态资源");
     replace_update_payload(
@@ -473,14 +482,14 @@ fn replace_update_payload_blocking(
     let install_result = (|| -> Result<()> {
         std::fs::copy(current_exe, backup_path)
             .map_err(|e| AppError::Internal(format!("备份当前二进制失败: {}", e)))?;
-        let current_metadata = std::fs::metadata(current_exe)
-            .map_err(|e| AppError::Internal(format!("读取当前二进制权限失败: {}", e)))?;
         std::fs::copy(new_binary, &binary_stage)
             .map_err(|e| AppError::Internal(format!("暂存新二进制失败: {}", e)))?;
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let current_metadata = std::fs::metadata(current_exe)
+                .map_err(|e| AppError::Internal(format!("读取当前二进制权限失败: {}", e)))?;
             std::fs::set_permissions(
                 &binary_stage,
                 std::fs::Permissions::from_mode(current_metadata.permissions().mode()),
@@ -488,7 +497,9 @@ fn replace_update_payload_blocking(
             .map_err(|e| AppError::Internal(format!("设置新二进制权限失败: {}", e)))?;
         }
 
-        std::fs::File::open(&binary_stage)
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&binary_stage)
             .and_then(|file| file.sync_all())
             .map_err(|e| AppError::Internal(format!("同步新二进制失败: {}", e)))?;
         copy_dir_all(new_static_dir, &static_stage)?;
@@ -513,12 +524,20 @@ fn replace_update_payload_blocking(
         }
 
         if let Err(error) = std::fs::rename(&binary_stage, current_exe) {
-            let _ = std::fs::remove_dir_all(target_static_dir);
+            // 先把已切入的新 static 原子移走，再把旧 static 换回，避免 remove_dir_all 中断留下残缺目录。
+            let failed_static = static_parent.join(format!(".{static_name}.failed-{token}"));
+            let moved_aside = std::fs::rename(target_static_dir, &failed_static).is_ok();
             let rollback_error = if had_static {
+                if !moved_aside {
+                    let _ = std::fs::remove_dir_all(target_static_dir);
+                }
                 std::fs::rename(&static_backup, target_static_dir).err()
             } else {
                 None
             };
+            if moved_aside {
+                let _ = std::fs::remove_dir_all(&failed_static);
+            }
             return Err(AppError::Internal(match rollback_error {
                 Some(rollback_error) => {
                     format!("替换当前二进制失败: {error}；恢复旧静态资源也失败: {rollback_error}")

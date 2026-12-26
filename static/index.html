@@ -13,7 +13,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%279%27 fill=%27%230d9e7a%27/%3E%3Cpath d=%27M8 9h16v14H8zm4-4v22m8-22v22%27 fill=%27none%27 stroke=%27white%27 stroke-width=%272%27/%3E%3C/svg%3E">
   <link rel="preload" href="fonts/space-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
   <script src="js/theme-init.js?v=2.8.5&rev=media-save-1"></script>
-  <link rel="stylesheet" href="styles.css?v=2.8.5&rev=calendar-styles-1">
+  <link rel="stylesheet" href="styles.css?v=2.8.5&rev=modal-fix-1">
   <script defer src="vendor/alpine.min.js?v=2.8.5"></script>
 </head>
 <body class="bg-app text-text/90 min-h-screen" x-data="app()" x-cloak>
@@ -573,88 +573,6 @@
             <p>尝试减少版本关键词、关闭失效过滤，或仅使用片名重新搜索。</p>
             <button @click="searchOptions.filterBad = false" class="btn-secondary">保留全部链接后重试</button>
           </section>
-
-          <!-- 搜索结果预览与创建入口 -->
-          <div x-show="showSearchResultPreview" @click.self="closeSearchResultPreview()" @keydown.escape.window="closeSearchResultPreview()" class="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50" style="display: none;">
-            <div class="app-panel dialog-panel search-preview-dialog" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" aria-label="资源预览与添加" tabindex="-1" x-effect="if (showSearchResultPreview) focusDialog($el)">
-              <template x-if="selectedSearchResult">
-                <div>
-                  <div class="search-preview-header">
-                    <div class="min-w-0">
-                      <span class="panel-eyebrow">RESOURCE PREVIEW</span>
-                      <h3 x-text="searchResultTitle(selectedSearchResult)"></h3>
-                      <p><span x-text="selectedSearchResult.source || '未知来源'"></span><span> · </span><span x-text="selectedSearchResultInsight.host || selectedSearchResult.url"></span></p>
-                    </div>
-                    <button @click="closeSearchResultPreview()" class="icon-button" aria-label="关闭资源预览">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-width="2" d="M6 6l12 12M18 6 6 18"/></svg>
-                    </button>
-                  </div>
-
-                  <div class="search-preview-layout" :class="{'is-text-only': !searchResultPoster(selectedSearchResult)}">
-                    <div class="search-preview-visual">
-                      <template x-if="searchResultPoster(selectedSearchResult)">
-                        <div class="search-preview-poster">
-                          <div class="search-result-poster-fallback"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 5h16v14H4zM8 3v4m8-4v4M4 10h16"/></svg><span>MEDIA/SUB</span></div>
-                          <img :src="searchResultPoster(selectedSearchResult)" :alt="searchResultTitle(selectedSearchResult)" referrerpolicy="no-referrer" @error="handleSearchResultImageError($event, selectedSearchResult)" @load="handleRemoteImageLoad($event)" />
-                        </div>
-                      </template>
-                      <div class="search-preview-score" :class="'is-' + selectedSearchResultInsight.tone" :style="'--score:' + selectedSearchResultInsight.score">
-                        <div><strong x-text="selectedSearchResultInsight.score"></strong><span>质量分</span></div>
-                        <p x-text="selectedSearchResultInsight.grade + '资源'"></p>
-                      </div>
-                    </div>
-
-                    <div class="search-preview-details">
-                      <div class="search-preview-badges"><span :class="searchResultValidityBadgeClass(selectedSearchResult)" x-text="searchResultValidityLabel(selectedSearchResult)"></span><span class="badge badge-primary" x-text="cloudTypeLabel(selectedSearchResult.cloud_type)"></span><span class="badge badge-muted" x-text="searchResultUpdateLabel(selectedSearchResult)"></span></div>
-
-                      <div class="search-preview-tags">
-                        <template x-for="tag in selectedSearchResultInsight.tags" :key="tag"><span x-text="tag"></span></template>
-                        <span x-show="selectedSearchResultInsight.tags.length === 0">未识别到清晰度或编码标签</span>
-                      </div>
-
-                      <div class="search-preview-facts">
-                        <div><span>文件</span><strong x-text="selectedSearchResultInsight.fileCount || '-' "></strong></div>
-                        <div><span>视频</span><strong x-text="selectedSearchResultInsight.videoCount || '-' "></strong></div>
-                        <div><span>剧集</span><strong x-text="selectedSearchResultInsight.episodeCount || '-' "></strong></div>
-                        <div><span>总容量</span><strong x-text="selectedSearchResultInsight.totalSize ? formatSize(selectedSearchResultInsight.totalSize) : '-' "></strong></div>
-                      </div>
-
-                      <div x-show="selectedSearchResultInsight.risks.length > 0" class="search-preview-warning">
-                        <strong>转存前请留意</strong>
-                        <p x-text="selectedSearchResultInsight.risks.join('；')"></p>
-                      </div>
-                      <div x-show="selectedSearchResultInsight.risks.length === 0" class="search-preview-safe"><span>✓</span><p>未发现明显的失效、广告或跨季合集风险。</p></div>
-
-                      <div class="search-preview-link">
-                        <span>分享链接</span>
-                        <code x-text="selectedSearchResult.url"></code>
-                        <button @click="copyText(selectedSearchResult.url)">复制</button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="search-preview-files">
-                    <div class="search-preview-section-heading">
-                      <div><h4>文件预览</h4><p x-text="selectedSearchResultFiles.length ? ('展示前 ' + Math.min(selectedSearchResultFiles.length, 40) + ' 项') : '搜索时未启用文件嗅探或分享为空'"></p></div>
-                      <span x-text="searchResultFileSummary(selectedSearchResult)"></span>
-                    </div>
-                    <div x-show="selectedSearchResultFiles.length > 0" class="search-preview-file-list">
-                      <template x-for="(file, index) in selectedSearchResultFiles.slice(0, 40)" :key="'search-file-' + (file.fid || file.file_key || 'missing') + '-' + index">
-                        <div><span class="search-preview-file-icon" :class="file.is_dir ? 'is-folder' : ''" x-text="file.is_dir ? 'DIR' : 'FILE'"></span><strong x-text="file.name"></strong><small x-text="!file.is_dir && file.size ? formatSize(file.size) : '-' "></small></div>
-                      </template>
-                    </div>
-                    <div x-show="selectedSearchResultFiles.length === 0" class="search-preview-file-empty">暂无文件明细，可打开原始链接确认内容。</div>
-                  </div>
-
-                  <div class="search-preview-actions">
-                    <a :href="safeExternalUrl(selectedSearchResult.url)" target="_blank" rel="noopener noreferrer" class="btn-secondary">打开原始分享</a>
-                    <button @click="startSearchResultAction('once')" class="btn-secondary"><span>立即转存</span><small>只保存当前资源</small></button>
-                    <button @click="startSearchResultAction('continuous')" class="btn-primary"><span>创建追更订阅</span><small>持续检查后续更新</small></button>
-                  </div>
-                </div>
-              </template>
-            </div>
-          </div>
         </div>
         <!-- 网盘管理页面 -->
         <div x-show="currentTab === 'drive'" class="page-stack">
@@ -1232,76 +1150,6 @@
             </template>
           </section>
         </div>
-        <!-- 换源候选弹窗 -->
-        <div x-show="showSourceSwitchDialog" @click.self="closeSourceSwitchDialog()" @keydown.escape.window="closeSourceSwitchDialog()" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
-          <div class="app-panel dialog-panel p-6 max-w-3xl w-full max-h-[92vh] overflow-y-auto" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" aria-label="换源候选" tabindex="-1" x-effect="if (showSourceSwitchDialog) focusDialog($el)">
-            <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-              <div class="min-w-0">
-                <h3 class="text-xl font-bold text-text">换源候选</h3>
-                <p class="mt-1 text-sm text-muted truncate" x-text="sourceSwitchSubscriptionTitle"></p>
-                <p class="mt-1 text-xs text-muted">「确认应用」会先自动探测候选再切换；未通过安全检查时会二次确认强制应用。</p>
-              </div>
-              <div class="flex gap-2">
-                <button @click="loadSourceCandidates()" :disabled="sourceSwitchLoading || sourceSwitchSearching" class="btn-secondary px-3 py-2 rounded text-sm disabled:opacity-50">刷新</button>
-                <button @click="searchSourceCandidates()" :disabled="sourceSwitchSearching" class="btn-primary px-3 py-2 rounded text-sm disabled:opacity-50">
-                  <span x-show="!sourceSwitchSearching">搜索</span>
-                  <span x-show="sourceSwitchSearching">搜索中</span>
-                </button>
-              </div>
-            </div>
-
-            <div x-show="sourceSwitchError" class="mt-4 rounded border border-danger/30 bg-danger/5 p-3 text-sm text-danger break-all" x-text="sourceSwitchError"></div>
-
-            <div class="mt-5 space-y-3">
-              <div x-show="sourceSwitchLoading" class="app-panel-soft p-6 text-center text-sm text-muted">正在读取候选...</div>
-              <div x-show="!sourceSwitchLoading && sourceSwitchCandidates.length === 0" class="app-panel-soft p-6 text-center text-sm text-muted">暂无有效候选（探测失效的夸克链接已自动过滤，可稍后重试搜索）</div>
-              <template x-for="(candidate, candidateIndex) in sourceSwitchCandidates" :key="'source-candidate-' + (candidate.id || 'missing') + '-' + candidateIndex">
-                <div class="border border-border rounded-lg bg-app p-4 space-y-3">
-                  <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div class="min-w-0 space-y-2">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <span class="badge badge-primary" x-text="candidate.source || '来源'"></span>
-                        <span class="badge" :class="sourceCandidateQuality(candidate).tone === 'danger' ? 'badge-danger' : 'badge-success'" x-text="sourceCandidateQuality(candidate).score + ' 分 · ' + sourceCandidateQuality(candidate).grade"></span>
-                        <span class="badge badge-muted" x-text="sourceCandidateEpisodeRange(candidate)"></span>
-                        <span class="badge" :class="candidate.probe_info && candidate.probe_info.ok ? 'badge-success' : 'badge-muted'" x-text="candidate.probe_info && candidate.probe_info.ok ? ('探测有效 · ' + ((candidate.probe_info.files || []).length) + ' 文件') : '未验证（探测超时，可强制应用前先预览）'"></span>
-                        <span class="text-xs text-muted" x-text="sourceCandidateMeta(candidate)"></span>
-                      </div>
-                      <div class="text-sm font-medium text-text break-all" x-text="sourceCandidateNote(candidate)"></div>
-                      <div class="text-xs text-muted break-all" x-text="candidate.url"></div>
-                      <div x-show="candidate.password" class="text-xs text-muted">提取码：<span x-text="candidate.password"></span></div>
-                      <div class="flex flex-wrap gap-1"><template x-for="tag in sourceCandidateQuality(candidate).tags || []" :key="tag"><span class="badge badge-muted" x-text="tag"></span></template></div>
-                      <div x-show="(sourceCandidateQuality(candidate).risks || []).length" class="text-xs text-danger" x-text="'风险：' + (sourceCandidateQuality(candidate).risks || []).join('、')"></div>
-                      <div x-show="(sourceCandidateQuality(candidate).recommendation_reasons || []).length" class="text-xs text-success" x-text="(sourceCandidateQuality(candidate).recommendation_reasons || []).join(' · ')"></div>
-                    </div>
-                    <div class="flex gap-2 sm:flex-col">
-                      <a :href="safeExternalUrl(candidate.url)" target="_blank" rel="noopener noreferrer" class="btn-secondary px-3 py-2 rounded text-sm whitespace-nowrap text-center">打开链接</a>
-                      <button @click="applySourceCandidate(candidate)" :disabled="sourceCandidateApplyState(candidate).disabled" class="btn-primary px-3 py-2 rounded text-sm whitespace-nowrap disabled:opacity-50" x-text="sourceCandidateApplyState(candidate).label"></button>
-                    </div>
-                  </div>
-                  <div x-show="sourceSwitchPreview && sourceSwitchPreview.candidate && sourceSwitchPreview.candidate.id === candidate.id" class="rounded border border-border bg-surface-2 p-3 space-y-2 text-xs">
-                    <div class="grid grid-cols-2 gap-2 sm:grid-cols-4"><span>当前 <strong x-text="sourceSwitchPreview && sourceSwitchPreview.current_quality ? sourceSwitchPreview.current_quality.score : 0"></strong> 分</span><span>候选 <strong x-text="sourceSwitchPreview && sourceSwitchPreview.candidate && sourceSwitchPreview.candidate.quality ? sourceSwitchPreview.candidate.quality.score : 0"></strong> 分</span><span>分差 <strong x-text="sourceSwitchPreview ? sourceSwitchPreview.score_delta : 0"></strong></span><span :class="sourceSwitchPreview && sourceSwitchPreview.can_apply ? 'text-success' : (sourceSwitchPreview && sourceSwitchPreview.probe_ok && sourceSwitchPreview.season_matches && sourceSwitchPreview.quality_matches !== false ? 'text-warning' : 'text-danger')" x-text="sourceSwitchPreview && sourceSwitchPreview.can_apply ? '可安全应用' : (sourceSwitchPreview && sourceSwitchPreview.quality_matches === false ? '画质不匹配' : (sourceSwitchPreview && sourceSwitchPreview.probe_ok && sourceSwitchPreview.season_matches ? '可强制应用' : (sourceSwitchPreview && !sourceSwitchPreview.season_matches ? '季度不匹配' : '探测失败')))"></span></div>
-                    <div class="flex flex-wrap gap-1"><span class="badge" :class="sourceSwitchPreview && sourceSwitchPreview.probe_ok ? 'badge-success' : 'badge-danger'">链接探测</span><span class="badge" :class="sourceSwitchPreview && sourceSwitchPreview.quality_matches !== false ? 'badge-success' : 'badge-danger'">所选画质匹配</span><span class="badge" :class="sourceSwitchPreview && sourceSwitchPreview.season_matches ? 'badge-success' : 'badge-danger'">季度匹配（强制也不可越过）</span><span class="badge" :class="sourceSwitchPreview && sourceSwitchPreview.covers_progress ? 'badge-success' : 'badge-danger'">进度覆盖</span><span class="badge" :class="sourceSwitchPreview && sourceSwitchPreview.auto_eligible ? 'badge-success' : 'badge-muted'">自动策略</span></div>
-                    <div x-show="sourceSwitchPreview && sourceSwitchPreview.warnings && sourceSwitchPreview.warnings.length" class="rounded border border-warning/40 bg-warning/10 p-2 text-warning break-all" x-text="sourceSwitchPreview && sourceSwitchPreview.warnings ? sourceSwitchPreview.warnings.join('；') : ''"></div>
-                    <div x-show="sourceSwitchPreview && sourceSwitchPreview.probe_ok && sourceSwitchPreview.season_matches === false" class="rounded border border-danger/40 bg-danger/10 p-2 text-danger">季度不匹配，无法应用（含强制）。</div>
-                    <div x-show="sourceSwitchPreview && sourceSwitchPreview.probe_ok && sourceSwitchPreview.quality_matches === false" class="rounded border border-danger/40 bg-danger/10 p-2 text-danger">候选没有订阅所选画质，无法应用（含强制）。</div>
-                  </div>
-                </div>
-              </template>
-            </div>
-
-            <div class="mt-6 border-t border-border pt-5 space-y-3">
-              <div class="flex items-center justify-between gap-3"><div><h4 class="font-semibold text-text">换源历史</h4><p class="text-xs text-muted">保留最近 50 条成功、失败和回滚审计记录。</p></div><button @click="rollbackSourceSwitch()" :disabled="sourceSwitchRollbackLoading || !sourceSwitchHistory.some(item => item.status === 'succeeded' && !item.rolled_back_at)" class="btn-secondary px-3 py-2 rounded text-sm disabled:opacity-50"><span x-show="!sourceSwitchRollbackLoading">回滚上一来源</span><span x-show="sourceSwitchRollbackLoading">回滚中</span></button></div>
-              <div x-show="sourceSwitchHistoryLoading" class="text-sm text-muted">正在读取历史...</div>
-              <div x-show="!sourceSwitchHistoryLoading && sourceSwitchHistory.length === 0" class="text-sm text-muted">暂无换源历史</div>
-              <template x-for="(item, itemIndex) in sourceSwitchHistory" :key="'source-history-' + (item.id || 'missing') + '-' + itemIndex"><div class="rounded border border-border bg-app p-3 text-xs space-y-1"><div class="flex flex-wrap items-center gap-2"><span class="badge" :class="item.status === 'failed' ? 'badge-danger' : (item.status === 'rolled_back' ? 'badge-warning' : 'badge-success')" x-text="sourceSwitchHistoryLabel(item)"></span><span x-text="formatTime(item.created_at)"></span><span x-show="item.quality && item.quality.score" x-text="item.quality.score + ' 分'"></span></div><div class="break-all"><span x-text="item.from_url"></span> → <span x-text="item.to_url"></span></div><div class="text-muted" x-text="item.reason || '-'"></div><div x-show="item.error" class="text-danger" x-text="item.error"></div></div></template>
-            </div>
-
-            <div class="mt-6 flex justify-end">
-              <button @click="closeSourceSwitchDialog()" class="btn-secondary px-4 py-2 rounded-lg transition-colors">关闭</button>
-            </div>
-          </div>
-        </div>
-
         <!-- 活动中心：统一承载后台任务与系统通知 -->
         <div x-show="currentTab === 'notifications'" class="page-stack">
           <div class="metric-grid">
@@ -1541,8 +1389,8 @@
                   <div class="space-y-3" x-show="settings.custom_categories && settings.custom_categories.length > 0">
                     <template x-for="category in settings.custom_categories" :key="category.id">
                       <div>
-                        <label class="field-label" x-text="(category.name || '自定义类别') + '下载目录'" for="field-category-aria2-dir"></label>
-                        <input type="text" x-model="category.aria2_dir" placeholder="/downloads/自定义类别" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text"  id="field-category-aria2-dir"/>
+                        <label class="field-label" x-text="(category.name || '自定义类别') + '下载目录'" :for="'field-category-aria2-dir-' + category.id"></label>
+                        <input type="text" x-model="category.aria2_dir" placeholder="/downloads/自定义类别" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text" :id="'field-category-aria2-dir-' + category.id"/>
                       </div>
                     </template>
                   </div>
@@ -1681,12 +1529,12 @@
                   <template x-for="(category, index) in settings.custom_categories" :key="category.id">
                     <div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto] gap-3 md:items-end">
                       <div>
-                        <label class="field-label" for="field-category-name">类别名称</label>
-                        <input type="text" x-model="category.name" placeholder="纪录片" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text"  id="field-category-name"/>
+                        <label class="field-label" :for="'field-category-name-' + category.id">类别名称</label>
+                        <input type="text" x-model="category.name" placeholder="纪录片" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text" :id="'field-category-name-' + category.id"/>
                       </div>
                       <div>
-                        <label class="field-label" for="field-category-dir">目录</label>
-                        <input type="text" x-model="category.dir" placeholder="/纪录片" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text"  id="field-category-dir"/>
+                        <label class="field-label" :for="'field-category-dir-' + category.id">目录</label>
+                        <input type="text" x-model="category.dir" placeholder="/纪录片" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text" :id="'field-category-dir-' + category.id"/>
                       </div>
                       <button type="button" @click="removeCustomCategory(index)" class="btn-secondary h-10 px-3 rounded-lg grid place-items-center transition-colors" aria-label="删除自定义类别" title="删除自定义类别">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 7h12M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2m-8 0l1 13h8l1-13" /></svg>
@@ -2225,8 +2073,159 @@
     </main>
   </div>
 
+  <!-- 搜索结果预览与创建入口 -->
+  <div x-show="showSearchResultPreview" @click.self="closeSearchResultPreview()" class="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50" style="display: none;">
+    <div class="app-panel dialog-panel search-preview-dialog" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" aria-label="资源预览与添加" tabindex="-1" x-effect="if (showSearchResultPreview) focusDialog($el)">
+      <template x-if="selectedSearchResult">
+        <div>
+          <div class="search-preview-header">
+            <div class="min-w-0">
+              <span class="panel-eyebrow">RESOURCE PREVIEW</span>
+              <h3 x-text="searchResultTitle(selectedSearchResult)"></h3>
+              <p><span x-text="selectedSearchResult.source || '未知来源'"></span><span> · </span><span x-text="selectedSearchResultInsight.host || selectedSearchResult.url"></span></p>
+            </div>
+            <button @click="closeSearchResultPreview()" class="icon-button" aria-label="关闭资源预览">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-width="2" d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+
+          <div class="search-preview-layout" :class="{'is-text-only': !searchResultPoster(selectedSearchResult)}">
+            <div class="search-preview-visual">
+              <template x-if="searchResultPoster(selectedSearchResult)">
+                <div class="search-preview-poster">
+                  <div class="search-result-poster-fallback"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 5h16v14H4zM8 3v4m8-4v4M4 10h16"/></svg><span>MEDIA/SUB</span></div>
+                  <img :src="searchResultPoster(selectedSearchResult)" :alt="searchResultTitle(selectedSearchResult)" referrerpolicy="no-referrer" @error="handleSearchResultImageError($event, selectedSearchResult)" @load="handleRemoteImageLoad($event)" />
+                </div>
+              </template>
+              <div class="search-preview-score" :class="'is-' + selectedSearchResultInsight.tone" :style="'--score:' + selectedSearchResultInsight.score">
+                <div><strong x-text="selectedSearchResultInsight.score"></strong><span>质量分</span></div>
+                <p x-text="selectedSearchResultInsight.grade + '资源'"></p>
+              </div>
+            </div>
+
+            <div class="search-preview-details">
+              <div class="search-preview-badges"><span :class="searchResultValidityBadgeClass(selectedSearchResult)" x-text="searchResultValidityLabel(selectedSearchResult)"></span><span class="badge badge-primary" x-text="cloudTypeLabel(selectedSearchResult.cloud_type)"></span><span class="badge badge-muted" x-text="searchResultUpdateLabel(selectedSearchResult)"></span></div>
+
+              <div class="search-preview-tags">
+                <template x-for="tag in selectedSearchResultInsight.tags" :key="tag"><span x-text="tag"></span></template>
+                <span x-show="selectedSearchResultInsight.tags.length === 0">未识别到清晰度或编码标签</span>
+              </div>
+
+              <div class="search-preview-facts">
+                <div><span>文件</span><strong x-text="selectedSearchResultInsight.fileCount || '-' "></strong></div>
+                <div><span>视频</span><strong x-text="selectedSearchResultInsight.videoCount || '-' "></strong></div>
+                <div><span>剧集</span><strong x-text="selectedSearchResultInsight.episodeCount || '-' "></strong></div>
+                <div><span>总容量</span><strong x-text="selectedSearchResultInsight.totalSize ? formatSize(selectedSearchResultInsight.totalSize) : '-' "></strong></div>
+              </div>
+
+              <div x-show="selectedSearchResultInsight.risks.length > 0" class="search-preview-warning">
+                <strong>转存前请留意</strong>
+                <p x-text="selectedSearchResultInsight.risks.join('；')"></p>
+              </div>
+              <div x-show="selectedSearchResultInsight.risks.length === 0" class="search-preview-safe"><span>✓</span><p>未发现明显的失效、广告或跨季合集风险。</p></div>
+
+              <div class="search-preview-link">
+                <span>分享链接</span>
+                <code x-text="selectedSearchResult.url"></code>
+                <button @click="copyText(selectedSearchResult.url)">复制</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="search-preview-files">
+            <div class="search-preview-section-heading">
+              <div><h4>文件预览</h4><p x-text="selectedSearchResultFiles.length ? ('展示前 ' + Math.min(selectedSearchResultFiles.length, 40) + ' 项') : '搜索时未启用文件嗅探或分享为空'"></p></div>
+              <span x-text="searchResultFileSummary(selectedSearchResult)"></span>
+            </div>
+            <div x-show="selectedSearchResultFiles.length > 0" class="search-preview-file-list">
+              <template x-for="(file, index) in selectedSearchResultFiles.slice(0, 40)" :key="'search-file-' + (file.fid || file.file_key || 'missing') + '-' + index">
+                <div><span class="search-preview-file-icon" :class="file.is_dir ? 'is-folder' : ''" x-text="file.is_dir ? 'DIR' : 'FILE'"></span><strong x-text="file.name"></strong><small x-text="!file.is_dir && file.size ? formatSize(file.size) : '-' "></small></div>
+              </template>
+            </div>
+            <div x-show="selectedSearchResultFiles.length === 0" class="search-preview-file-empty">暂无文件明细，可打开原始链接确认内容。</div>
+          </div>
+
+          <div class="search-preview-actions">
+            <a :href="safeExternalUrl(selectedSearchResult.url)" target="_blank" rel="noopener noreferrer" class="btn-secondary">打开原始分享</a>
+            <button @click="startSearchResultAction('once')" class="btn-secondary"><span>立即转存</span><small>只保存当前资源</small></button>
+            <button @click="startSearchResultAction('continuous')" class="btn-primary"><span>创建追更订阅</span><small>持续检查后续更新</small></button>
+          </div>
+        </div>
+      </template>
+    </div>
+  </div>
+  <!-- 换源候选弹窗 -->
+  <div x-show="showSourceSwitchDialog" @click.self="closeSourceSwitchDialog()" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
+          <div class="app-panel dialog-panel p-6 max-w-3xl w-full max-h-[92vh] overflow-y-auto" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" aria-label="换源候选" tabindex="-1" x-effect="if (showSourceSwitchDialog) focusDialog($el)">
+            <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+              <div class="min-w-0">
+                <h3 class="text-xl font-bold text-text">换源候选</h3>
+                <p class="mt-1 text-sm text-muted truncate" x-text="sourceSwitchSubscriptionTitle"></p>
+                <p class="mt-1 text-xs text-muted">「确认应用」会先自动探测候选再切换；未通过安全检查时会二次确认强制应用。</p>
+              </div>
+              <div class="flex gap-2">
+                <button @click="loadSourceCandidates()" :disabled="sourceSwitchLoading || sourceSwitchSearching" class="btn-secondary px-3 py-2 rounded text-sm disabled:opacity-50">刷新</button>
+                <button @click="searchSourceCandidates()" :disabled="sourceSwitchSearching" class="btn-primary px-3 py-2 rounded text-sm disabled:opacity-50">
+                  <span x-show="!sourceSwitchSearching">搜索</span>
+                  <span x-show="sourceSwitchSearching">搜索中</span>
+                </button>
+              </div>
+            </div>
+
+            <div x-show="sourceSwitchError" class="mt-4 rounded border border-danger/30 bg-danger/5 p-3 text-sm text-danger break-all" x-text="sourceSwitchError"></div>
+
+            <div class="mt-5 space-y-3">
+              <div x-show="sourceSwitchLoading" class="app-panel-soft p-6 text-center text-sm text-muted">正在读取候选...</div>
+              <div x-show="!sourceSwitchLoading && sourceSwitchCandidates.length === 0" class="app-panel-soft p-6 text-center text-sm text-muted">暂无有效候选（探测失效的夸克链接已自动过滤，可稍后重试搜索）</div>
+              <template x-for="(candidate, candidateIndex) in sourceSwitchCandidates" :key="'source-candidate-' + (candidate.id || 'missing') + '-' + candidateIndex">
+                <div class="border border-border rounded-lg bg-app p-4 space-y-3">
+                  <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div class="min-w-0 space-y-2">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="badge badge-primary" x-text="candidate.source || '来源'"></span>
+                        <span class="badge" :class="sourceCandidateQuality(candidate).tone === 'danger' ? 'badge-danger' : 'badge-success'" x-text="sourceCandidateQuality(candidate).score + ' 分 · ' + sourceCandidateQuality(candidate).grade"></span>
+                        <span class="badge badge-muted" x-text="sourceCandidateEpisodeRange(candidate)"></span>
+                        <span class="badge" :class="candidate.probe_info && candidate.probe_info.ok ? 'badge-success' : 'badge-muted'" x-text="candidate.probe_info && candidate.probe_info.ok ? ('探测有效 · ' + ((candidate.probe_info.files || []).length) + ' 文件') : '未验证（探测超时，可强制应用前先预览）'"></span>
+                        <span class="text-xs text-muted" x-text="sourceCandidateMeta(candidate)"></span>
+                      </div>
+                      <div class="text-sm font-medium text-text break-all" x-text="sourceCandidateNote(candidate)"></div>
+                      <div class="text-xs text-muted break-all" x-text="candidate.url"></div>
+                      <div x-show="candidate.password" class="text-xs text-muted">提取码：<span x-text="candidate.password"></span></div>
+                      <div class="flex flex-wrap gap-1"><template x-for="tag in sourceCandidateQuality(candidate).tags || []" :key="tag"><span class="badge badge-muted" x-text="tag"></span></template></div>
+                      <div x-show="(sourceCandidateQuality(candidate).risks || []).length" class="text-xs text-danger" x-text="'风险：' + (sourceCandidateQuality(candidate).risks || []).join('、')"></div>
+                      <div x-show="(sourceCandidateQuality(candidate).recommendation_reasons || []).length" class="text-xs text-success" x-text="(sourceCandidateQuality(candidate).recommendation_reasons || []).join(' · ')"></div>
+                    </div>
+                    <div class="flex gap-2 sm:flex-col">
+                      <a :href="safeExternalUrl(candidate.url)" target="_blank" rel="noopener noreferrer" class="btn-secondary px-3 py-2 rounded text-sm whitespace-nowrap text-center">打开链接</a>
+                      <button @click="applySourceCandidate(candidate)" :disabled="sourceCandidateApplyState(candidate).disabled" class="btn-primary px-3 py-2 rounded text-sm whitespace-nowrap disabled:opacity-50" x-text="sourceCandidateApplyState(candidate).label"></button>
+                    </div>
+                  </div>
+                  <div x-show="sourceSwitchPreview && sourceSwitchPreview.candidate && sourceSwitchPreview.candidate.id === candidate.id" class="rounded border border-border bg-surface-2 p-3 space-y-2 text-xs">
+                    <div class="grid grid-cols-2 gap-2 sm:grid-cols-4"><span>当前 <strong x-text="sourceSwitchPreview && sourceSwitchPreview.current_quality ? sourceSwitchPreview.current_quality.score : 0"></strong> 分</span><span>候选 <strong x-text="sourceSwitchPreview && sourceSwitchPreview.candidate && sourceSwitchPreview.candidate.quality ? sourceSwitchPreview.candidate.quality.score : 0"></strong> 分</span><span>分差 <strong x-text="sourceSwitchPreview ? sourceSwitchPreview.score_delta : 0"></strong></span><span :class="sourceSwitchPreview && sourceSwitchPreview.can_apply ? 'text-success' : (sourceSwitchPreview && sourceSwitchPreview.probe_ok && sourceSwitchPreview.season_matches && sourceSwitchPreview.quality_matches !== false ? 'text-warning' : 'text-danger')" x-text="sourceSwitchPreview && sourceSwitchPreview.can_apply ? '可安全应用' : (sourceSwitchPreview && sourceSwitchPreview.quality_matches === false ? '画质不匹配' : (sourceSwitchPreview && sourceSwitchPreview.probe_ok && sourceSwitchPreview.season_matches ? '可强制应用' : (sourceSwitchPreview && !sourceSwitchPreview.season_matches ? '季度不匹配' : '探测失败')))"></span></div>
+                    <div class="flex flex-wrap gap-1"><span class="badge" :class="sourceSwitchPreview && sourceSwitchPreview.probe_ok ? 'badge-success' : 'badge-danger'">链接探测</span><span class="badge" :class="sourceSwitchPreview && sourceSwitchPreview.quality_matches !== false ? 'badge-success' : 'badge-danger'">所选画质匹配</span><span class="badge" :class="sourceSwitchPreview && sourceSwitchPreview.season_matches ? 'badge-success' : 'badge-danger'">季度匹配（强制也不可越过）</span><span class="badge" :class="sourceSwitchPreview && sourceSwitchPreview.covers_progress ? 'badge-success' : 'badge-danger'">进度覆盖</span><span class="badge" :class="sourceSwitchPreview && sourceSwitchPreview.auto_eligible ? 'badge-success' : 'badge-muted'">自动策略</span></div>
+                    <div x-show="sourceSwitchPreview && sourceSwitchPreview.warnings && sourceSwitchPreview.warnings.length" class="rounded border border-warning/40 bg-warning/10 p-2 text-warning break-all" x-text="sourceSwitchPreview && sourceSwitchPreview.warnings ? sourceSwitchPreview.warnings.join('；') : ''"></div>
+                    <div x-show="sourceSwitchPreview && sourceSwitchPreview.probe_ok && sourceSwitchPreview.season_matches === false" class="rounded border border-danger/40 bg-danger/10 p-2 text-danger">季度不匹配，无法应用（含强制）。</div>
+                    <div x-show="sourceSwitchPreview && sourceSwitchPreview.probe_ok && sourceSwitchPreview.quality_matches === false" class="rounded border border-danger/40 bg-danger/10 p-2 text-danger">候选没有订阅所选画质，无法应用（含强制）。</div>
+                  </div>
+                </div>
+              </template>
+            </div>
+
+            <div class="mt-6 border-t border-border pt-5 space-y-3">
+              <div class="flex items-center justify-between gap-3"><div><h4 class="font-semibold text-text">换源历史</h4><p class="text-xs text-muted">保留最近 50 条成功、失败和回滚审计记录。</p></div><button @click="rollbackSourceSwitch()" :disabled="sourceSwitchRollbackLoading || !sourceSwitchHistory.some(item => item.status === 'succeeded' && !item.rolled_back_at)" class="btn-secondary px-3 py-2 rounded text-sm disabled:opacity-50"><span x-show="!sourceSwitchRollbackLoading">回滚上一来源</span><span x-show="sourceSwitchRollbackLoading">回滚中</span></button></div>
+              <div x-show="sourceSwitchHistoryLoading" class="text-sm text-muted">正在读取历史...</div>
+              <div x-show="!sourceSwitchHistoryLoading && sourceSwitchHistory.length === 0" class="text-sm text-muted">暂无换源历史</div>
+              <template x-for="(item, itemIndex) in sourceSwitchHistory" :key="'source-history-' + (item.id || 'missing') + '-' + itemIndex"><div class="rounded border border-border bg-app p-3 text-xs space-y-1"><div class="flex flex-wrap items-center gap-2"><span class="badge" :class="item.status === 'failed' ? 'badge-danger' : (item.status === 'rolled_back' ? 'badge-warning' : 'badge-success')" x-text="sourceSwitchHistoryLabel(item)"></span><span x-text="formatTime(item.created_at)"></span><span x-show="item.quality && item.quality.score" x-text="item.quality.score + ' 分'"></span></div><div class="break-all"><span x-text="item.from_url"></span> → <span x-text="item.to_url"></span></div><div class="text-muted" x-text="item.reason || '-'"></div><div x-show="item.error" class="text-danger" x-text="item.error"></div></div></template>
+            </div>
+
+            <div class="mt-6 flex justify-end">
+              <button @click="closeSourceSwitchDialog()" class="btn-secondary px-4 py-2 rounded-lg transition-colors">关闭</button>
+            </div>
+          </div>
+        </div>
+
   <!-- 模态框：在线升级进度 -->
-  <div x-show="showUpdateProgressDialog" @click.self="closeUpdateProgressDialog()" @keydown.escape.window="closeUpdateProgressDialog()" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
+  <div x-show="showUpdateProgressDialog" @click.self="closeUpdateProgressDialog()" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
     <div class="app-panel dialog-panel p-6 max-w-lg w-full" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" aria-label="在线升级" tabindex="-1" x-effect="if (showUpdateProgressDialog) focusDialog($el)">
       <div class="flex items-start justify-between gap-4">
         <div>
@@ -2274,7 +2273,7 @@
   </div>
 
   <!-- 模态框：新建文件夹 -->
-  <div x-show="showNewFolderModal" @click.self="showNewFolderModal = false" @keydown.escape.window="showNewFolderModal = false" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
+  <div x-show="showNewFolderModal" @click.self="showNewFolderModal = false" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
     <div class="app-panel dialog-panel p-6 max-w-md w-full" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" aria-label="新建文件夹" tabindex="-1" x-effect="if (showNewFolderModal) focusDialog($el)">
       <h3 class="text-xl font-bold text-text mb-4">新建文件夹</h3>
       <div><label class="field-label" for="field-newfoldername">文件夹名称</label><input type="text" x-model="newFolderName" placeholder="输入名称" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text placeholder:text-muted"  id="field-newfoldername"/></div>
@@ -2285,56 +2284,8 @@
     </div>
   </div>
 
-  <!-- 模态框：选择转存目录 -->
-  <div x-show="showTransferModal" @click.self="showTransferModal = false" @keydown.escape.window="showTransferModal = false" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
-    <div class="app-panel dialog-panel p-6 max-w-2xl w-full" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" aria-label="选择转存目录" tabindex="-1" x-effect="if (showTransferModal) focusDialog($el)">
-      <h3 class="text-xl font-bold text-text mb-4">选择转存目录</h3>
-
-      <!-- 快速选择 -->
-      <div class="mb-4">
-        <div class="field-label" id="field-quick-dir">快速选择</div>
-        <div class="flex flex-wrap gap-2" role="group" aria-labelledby="field-quick-dir">
-          <template x-for="item in configuredDirectoryItems(true)" :key="item.type">
-            <button @click="selectQuickDir(item.type)" class="btn-secondary px-3 py-2 rounded-lg text-sm transition-colors" x-text="item.name"></button>
-          </template>
-        </div>
-      </div>
-
-      <!-- 当前路径 -->
-      <div class="mb-4 p-3 bg-app rounded-lg border border-border">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-2 text-sm text-text/80">
-            <svg class="w-4 h-4 text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
-            <span x-text="transferTargetPath"></span>
-          </div>
-          <button @click="transferBrowseBack()" :disabled="transferBrowseFidStack.length <= 1" class="btn-secondary px-3 py-1 disabled:opacity-50 disabled:cursor-not-allowed rounded text-sm transition-colors">← 返回上级</button>
-        </div>
-      </div>
-
-      <!-- 目录列表 -->
-      <div class="max-h-80 overflow-y-auto mb-4 border border-border rounded-lg">
-        <div x-show="transferBrowseItems.filter(i => !i.file).length === 0" class="p-8 text-center text-muted">
-          当前目录下没有文件夹
-        </div>
-        <template x-for="item in transferBrowseItems.filter(i => !i.file)" :key="item.fid">
-          <button @click="transferBrowseEnter(item)" class="w-full flex items-center gap-3 p-3 hover:bg-surface-2 transition-colors text-left border-b border-border last:border-b-0">
-            <svg class="w-5 h-5 text-primary flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
-            <span class="text-text flex-1" x-text="item.file_name"></span>
-            <svg class="w-4 h-4 text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
-          </button>
-        </template>
-      </div>
-
-      <!-- 操作按钮 -->
-      <div class="flex gap-3">
-        <button @click="showTransferModal = false; transferingForSubscription = false" class="btn-secondary flex-1 px-4 py-2 rounded-lg transition-colors">取消</button>
-        <button @click="confirmTransfer()" class="btn-primary flex-1 px-4 py-2 rounded-lg transition-colors" x-text="'确认选择此目录'"></button>
-      </div>
-    </div>
-  </div>
-
   <!-- 手动元数据刮削对话框 -->
-  <div x-show="showManualMetadataDialog" @click.self="closeManualMetadataDialog()" @keydown.escape.window="closeManualMetadataDialog()" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
+  <div x-show="showManualMetadataDialog" @click.self="closeManualMetadataDialog()" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
     <div class="app-panel dialog-panel p-6 max-w-3xl w-full max-h-[88vh] overflow-y-auto" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" aria-label="手动刮削元数据" tabindex="-1" x-effect="if (showManualMetadataDialog) focusDialog($el)">
           <div class="flex flex-col sm:flex-row gap-3 sm:items-start sm:justify-between mb-5">
             <div>
@@ -2385,7 +2336,7 @@
       </div>
 
   <!-- Aria2 下载目录选择对话框 -->
-  <div x-show="showAria2DirDialog" @click.self="showAria2DirDialog = false" @keydown.escape.window="showAria2DirDialog = false" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-[60]" style="display: none;">
+  <div x-show="showAria2DirDialog" @click.self="showAria2DirDialog = false" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-[60]" style="display: none;">
     <div class="app-panel dialog-panel p-6 max-w-2xl w-full max-h-[88vh] overflow-y-auto" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" aria-label="选择 Aria2 下载目录" tabindex="-1" x-effect="if (showAria2DirDialog) focusDialog($el)">
       <div class="flex flex-col sm:flex-row gap-3 sm:items-start sm:justify-between mb-4">
         <div>
@@ -2423,7 +2374,7 @@
   </div>
 
   <!-- 订阅配置对话框 -->
-  <div x-show="showSubscriptionDialog" @click.self="showSubscriptionDialog = false" @keydown.escape.window="showSubscriptionDialog = false" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
+  <div x-show="showSubscriptionDialog" @click.self="showSubscriptionDialog = false" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
     <div data-media-editor class="app-panel dialog-panel p-6 max-w-4xl w-full max-h-[92vh] overflow-y-auto" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" :aria-label="newSubscription.media_type === 'movie' ? '电影下载保存' : '订阅配置'" tabindex="-1" x-effect="if (showSubscriptionDialog) focusDialog($el)">
       <div class="media-dialog-heading">
         <div><span class="panel-eyebrow">YOUR NEXT WATCH</span><h3 x-text="subscriptionEditingId ? '编辑媒体' : (newSubscription.media_type === 'movie' ? '把电影收进片库' : '开启下一段追剧时光')"></h3></div>
@@ -2433,7 +2384,7 @@
       <!-- 步骤导航（唯一入口，不再重复 Tab） -->
       <div class="mb-6 grid gap-2" :class="subscriptionWizardSteps.length === 3 ? 'grid-cols-3' : (subscriptionWizardSteps.length === 2 ? 'grid-cols-2' : 'grid-cols-1')">
         <template x-for="(step, index) in subscriptionWizardSteps" :key="step.id">
-          <button type="button" @click="subscriptionDialogTab = step.id; if (step.id === 'rename' && !renamePreview && newSubscription.preview_samples) previewSubscriptionRename(true)" class="border rounded-lg px-3 py-2 text-sm transition-colors" :class="subscriptionWizardStepClass(step, index)">
+          <button type="button" @click="subscriptionDialogTab = step.id; scrollSubscriptionDialogToTop(); if (step.id === 'rename' && !renamePreview && newSubscription.preview_samples) previewSubscriptionRename(true)" class="border rounded-lg px-3 py-2 text-sm transition-colors" :class="subscriptionWizardStepClass(step, index)">
             <span class="font-semibold" x-text="index + 1"></span>
             <span class="ml-1" x-text="step.name"></span>
           </button>
@@ -2848,6 +2799,54 @@
     </div>
   </div>
 
+  <!-- 模态框：选择转存目录（需位于订阅对话框之上） -->
+  <div x-show="showTransferModal" @click.self="closeTransferModal()" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-[60]" style="display: none;">
+    <div class="app-panel dialog-panel p-6 max-w-2xl w-full" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" aria-label="选择转存目录" tabindex="-1" x-effect="if (showTransferModal) focusDialog($el)">
+      <h3 class="text-xl font-bold text-text mb-4">选择转存目录</h3>
+
+      <!-- 快速选择 -->
+      <div class="mb-4">
+        <div class="field-label" id="field-quick-dir">快速选择</div>
+        <div class="flex flex-wrap gap-2" role="group" aria-labelledby="field-quick-dir">
+          <template x-for="item in configuredDirectoryItems(true)" :key="item.type">
+            <button @click="selectQuickDir(item.type)" class="btn-secondary px-3 py-2 rounded-lg text-sm transition-colors" x-text="item.name"></button>
+          </template>
+        </div>
+      </div>
+
+      <!-- 当前路径 -->
+      <div class="mb-4 p-3 bg-app rounded-lg border border-border">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2 text-sm text-text/80">
+            <svg class="w-4 h-4 text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+            <span x-text="transferTargetPath"></span>
+          </div>
+          <button @click="transferBrowseBack()" :disabled="transferBrowseFidStack.length <= 1" class="btn-secondary px-3 py-1 disabled:opacity-50 disabled:cursor-not-allowed rounded text-sm transition-colors">← 返回上级</button>
+        </div>
+      </div>
+
+      <!-- 目录列表 -->
+      <div class="max-h-80 overflow-y-auto mb-4 border border-border rounded-lg">
+        <div x-show="transferBrowseItems.filter(i => !i.file).length === 0" class="p-8 text-center text-muted">
+          当前目录下没有文件夹
+        </div>
+        <template x-for="item in transferBrowseItems.filter(i => !i.file)" :key="item.fid">
+          <button @click="transferBrowseEnter(item)" class="w-full flex items-center gap-3 p-3 hover:bg-surface-2 transition-colors text-left border-b border-border last:border-b-0">
+            <svg class="w-5 h-5 text-primary flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+            <span class="text-text flex-1" x-text="item.file_name"></span>
+            <svg class="w-4 h-4 text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+          </button>
+        </template>
+      </div>
+
+      <!-- 操作按钮 -->
+      <div class="flex gap-3">
+        <button @click="closeTransferModal()" class="btn-secondary flex-1 px-4 py-2 rounded-lg transition-colors">取消</button>
+        <button @click="confirmTransfer()" class="btn-primary flex-1 px-4 py-2 rounded-lg transition-colors" x-text="'确认选择此目录'"></button>
+      </div>
+    </div>
+  </div>
+
   <!-- 统一危险操作确认 -->
   <div x-show="showDangerConfirmDialog" @click.self="resolveDangerConfirmation(false)" class="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-4" style="display:none">
     <div class="app-panel dialog-panel w-full max-w-lg p-6" role="alertdialog" aria-modal="true" :aria-label="dangerConfirmTitle" tabindex="-1" @keydown.tab="trapDialogFocus($event)" x-effect="if (showDangerConfirmDialog) focusDialog($el, dangerConfirmPhrase ? $refs.dangerConfirmInput : null)">
@@ -2858,7 +2857,7 @@
   </div>
 
   <!-- 后台任务详情 -->
-  <div x-show="showJobDetailDialog" @click.self="showJobDetailDialog = false" @keydown.escape.window="showJobDetailDialog = false" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
+  <div x-show="showJobDetailDialog" @click.self="showJobDetailDialog = false" class="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50" style="display: none;">
     <div class="app-panel dialog-panel p-6 max-w-4xl w-full max-h-[92vh] overflow-y-auto" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" aria-label="后台任务详情" tabindex="-1" x-effect="if (showJobDetailDialog) focusDialog($el)">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between mb-4">
         <div class="min-w-0">
@@ -2920,20 +2919,20 @@
   <script src="js/features/source-switch.js?v=2.8.5&rev=media-save-1"></script>
   <script src="js/features/automation-events.js?v=2.8.5"></script>
   <script src="js/core/polling.js?v=2.8.5&rev=ui-usability-2"></script>
-  <script src="js/core/router.js?v=2.8.5&rev=ui-usability-1"></script>
+  <script src="js/core/router.js?v=2.8.5&rev=modal-fix-1"></script>
   <script src="js/core/notifications.js?v=2.8.5&rev=ui-usability-2"></script>
   <script src="js/stores/downloads.js?v=2.8.5&rev=ui-usability-3"></script>
   <script src="js/stores/drive.js?v=2.8.5"></script>
   <script src="js/stores/jobs.js?v=2.8.5&rev=ui-usability-2"></script>
-  <script src="js/stores/subscriptions.js?v=2.8.5&rev=ui-usability-3"></script>
-  <script src="js/features/updates.js?v=2.8.5"></script>
+  <script src="js/stores/subscriptions.js?v=2.8.5&rev=modal-fix-1"></script>
+  <script src="js/features/updates.js?v=2.8.5&rev=modal-fix-1"></script>
   <script src="js/features/settings.js?v=2.8.5&rev=ui-usability-2"></script>
-  <script src="js/features/diagnostics.js?v=2.8.5"></script>
+  <script src="js/features/diagnostics.js?v=2.8.5&rev=modal-fix-1"></script>
   <script src="js/features/pwa.js?v=2.8.5&rev=ui-usability-2"></script>
   <script src="js/features/dashboard.js?v=2.8.5&rev=ui-usability-2"></script>
   <script src="js/features/search-page.js?v=2.8.5&rev=search-images-1"></script>
   <script src="js/features/calendar-page.js?v=2.8.5"></script>
-  <script src="js/core/shell.js?v=2.8.5&rev=ui-usability-2"></script>
+  <script src="js/core/shell.js?v=2.8.5&rev=modal-fix-1"></script>
   <script src="app.js?v=2.8.5"></script>
 </body>
 </html>

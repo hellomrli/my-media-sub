@@ -94,9 +94,9 @@ VOLUME ["/app/runtime"]
 # 暴露端口
 EXPOSE 56001
 
-# 健康检查
+# 健康检查（显式用 127.0.0.1 避免优先尝试 IPv6 ::1 失败回退）
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:56001/health || exit 1
+    CMD curl -f http://127.0.0.1:56001/health || exit 1
 
 # 以入口脚本启动（root → 修正属主 → gosu 降权），再运行主程序
 ENTRYPOINT ["docker-entrypoint.sh"]

@@ -64,6 +64,7 @@ pub(super) fn path_is_within(path: &Path, directory: &Path) -> bool {
     path.starts_with(directory)
 }
 
+#[cfg(unix)]
 pub(super) fn directory_is_writable(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
 

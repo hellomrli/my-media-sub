@@ -101,6 +101,12 @@ jobs:
       - name: Lint frontend JavaScript
         run: npx --yes eslint@10.8.0 'static/**/*.js'
 
+      - name: Check compiled CSS covers every referenced class
+        run: python3 scripts/check-css-classes.py
+
+      - name: Check documentation prose drift
+        run: python3 scripts/check-doc-drift.py
+
       - name: Check OpenAPI route and compatibility contract
         run: python3 scripts/check-openapi.py
 

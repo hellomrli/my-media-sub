@@ -111,7 +111,10 @@ async fn execute_cleanup(
 
 async fn build_preview(context: &AppContext) -> Result<StorageCleanupPreview> {
     let policy = RetentionPolicy::from_env();
-    let sizes = file_sizes(context.backup_service.data_dir());
+    let data_dir = context.backup_service.data_dir().to_path_buf();
+    let sizes = tokio::task::spawn_blocking(move || file_sizes(&data_dir))
+        .await
+        .map_err(|e| AppError::Internal(format!("读取存储大小任务失败: {e}")))?;
     let subscription_count = context.subscription_store.count().await;
     let (checks, switches, previous) = context.subscription_store.history_counts().await;
     let subscription_histories = checks.saturating_add(switches).saturating_add(previous);

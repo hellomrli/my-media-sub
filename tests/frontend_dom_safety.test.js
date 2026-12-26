@@ -147,3 +147,32 @@ test('every visible form control has an accessible name', () => {
   }
   assert.ok(checked >= 100, `只检查到 ${checked} 个控件，选择器可能失效`);
 });
+
+test('all fixed modal backdrops stay outside .app-shell and use centralized Escape handling', () => {
+  const shellStart = html.indexOf('<div class="app-shell');
+  const shellCloseIdx = html.indexOf('</main>');
+  assert.ok(shellStart > 0 && shellCloseIdx > shellStart, 'app-shell and main must exist');
+  const insideShell = html.slice(shellStart, shellCloseIdx);
+  assert.equal(
+    insideShell.includes('fixed inset-0'),
+    false,
+    'fixed inset-0 模态框不能嵌套在 .app-shell / .page-stack 内部，否则祖先 transform 会破坏视口定位'
+  );
+  assert.equal(
+    html.includes('@keydown.escape.window='),
+    false,
+    '模态框不得分散绑定 @keydown.escape.window，必须走 shell.js 的 closeTopDialog() 分层关闭'
+  );
+  const subDialogIdx = html.indexOf('x-show="showSubscriptionDialog"');
+  const transferModalIdx = html.indexOf('x-show="showTransferModal"');
+  assert.ok(
+    subDialogIdx > shellCloseIdx && transferModalIdx > subDialogIdx,
+    'showTransferModal 必须位于 showSubscriptionDialog 之后并使用更高 z-index，避免浏览网盘时被遮挡'
+  );
+  const inputCss = fs.readFileSync(path.join(__dirname, '../tailwind/input.css'), 'utf8');
+  assert.doesNotMatch(
+    inputCss,
+    /\.page-stack[^{]*\{[^}]*animation:[^;]*(?:\bboth\b|\bforwards\b)/,
+    '.page-stack 动画不可使用 both/forwards，避免残留 transform 破坏后代 fixed 定位'
+  );
+});

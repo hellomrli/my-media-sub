@@ -1,13 +1,12 @@
 use super::ensure_upstream_status;
-use crate::clients::http_pool::{client_builder, ObservedRequestBuilder};
+use crate::clients::http_pool::{self, ObservedRequestBuilder};
 use crate::error::{AppError, Result};
 use regex::Regex;
-use reqwest::header::HeaderValue;
+use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 const QUARK_API_BASE: &str = "https://drive.quark.cn/1/clouddrive";
 
@@ -45,9 +44,10 @@ pub struct QuarkFile {
     pub format_type: Option<i32>,
 }
 
-/// 夸克分享探测客户端
+/// 夸克分享探测客户端（复用全局 HTTP 连接池，避免每次探测重建 TLS 配置与 TCP 连接池）
 pub struct QuarkShareProbe {
     client: Client,
+    headers: HeaderMap,
 }
 
 #[derive(Deserialize)]
@@ -135,7 +135,7 @@ fn append_display_path(parent_path: &str, name: &str) -> String {
 impl QuarkShareProbe {
     pub fn new(cookie: impl Into<String>) -> Self {
         let cookie = cookie.into();
-        let mut headers = reqwest::header::HeaderMap::new();
+        let mut headers = HeaderMap::new();
         headers.insert(
             "User-Agent",
             HeaderValue::from_static(
@@ -160,13 +160,10 @@ impl QuarkShareProbe {
             }
         }
 
-        let client = client_builder()
-            .default_headers(headers)
-            .timeout(Duration::from_secs(20))
-            .build()
-            .expect("创建夸克探测 HTTP 客户端失败");
-
-        Self { client }
+        Self {
+            client: http_pool::medium_client(),
+            headers,
+        }
     }
 
     /// 从分享链接提取 pwd_id
@@ -194,6 +191,7 @@ impl QuarkShareProbe {
         let resp = self
             .client
             .post(&url)
+            .headers(self.headers.clone())
             .query(&[("pr", "ucpro"), ("fr", "pc")])
             .json(&payload)
             .send_observed_idempotent("quark", "请求夸克 token")
@@ -249,6 +247,7 @@ impl QuarkShareProbe {
             let resp = self
                 .client
                 .get(&url)
+                .headers(self.headers.clone())
                 .query(&[
                     ("pr", "ucpro"),
                     ("fr", "pc"),

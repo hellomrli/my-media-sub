@@ -41,7 +41,8 @@
       ? requestedTab
       : (validTabs.includes(legacyTab) ? legacyTab : 'dashboard');
     const requestedSettingsTab = normalizeSettingsTab(route.settingsTab || route.settings);
-    const settingsTab = validSettingsTabs.includes(requestedSettingsTab) ? requestedSettingsTab : 'connections';
+    const defaultSettingsTab = validSettingsTabs[0] || 'quark';
+    const settingsTab = validSettingsTabs.includes(requestedSettingsTab) ? requestedSettingsTab : defaultSettingsTab;
     return {
       appRoute: true,
       tab,
@@ -76,7 +77,7 @@
   function createStore() {
     return {
     currentTab: 'dashboard',
-    currentSettingsTab: 'connections',
+    currentSettingsTab: 'quark',
     tabs: [
       {id: 'dashboard', name: '工作台', description: '待处理事项与更新日历', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 13h8V3H3v10zm10 8h8V11h-8v10zM3 21h8v-6H3v6zm10-12h8V3h-8v6z"/></svg>'},
       {id: 'search', name: '资源搜索', description: '搜索影视资源并添加订阅', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>'},
@@ -251,6 +252,9 @@
       }
       const changed = this.currentTab !== tabId;
       this.currentTab = tabId;
+      if (tabId === 'settings' && !this.isValidSettingsTab(this.currentSettingsTab)) {
+        this.currentSettingsTab = (this.settingsTabs[0] && this.settingsTabs[0].id) || 'quark';
+      }
       if (tabId !== 'subscriptions') {
         this.selectedSubscriptionId = '';
         this.subscriptionDetail = null;

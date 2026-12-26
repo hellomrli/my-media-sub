@@ -2115,8 +2115,10 @@ button.download-task-origin.is-subscription:hover { border-color: rgb(var(--c-pr
   overflow-y: auto;
 }
 
-/* Fresh frame: a vibrant cinema & warm studio media space, with rich multi-tone accents and tactile depth. */
-.page-stack, .dashboard-page { animation: frame-arrive .42s cubic-bezier(0.22, 1, 0.36, 1) both; }
+/* Fresh frame: a vibrant cinema & warm studio media space, with rich multi-tone accents and tactile depth.
+   使用 backwards 而非 both：forwards 会把 transform: translateY(0) 永久留在 .page-stack 上，
+   从而为后代创建包含块，破坏 fixed 浮层定位并保留多余的 GPU 合成层。 */
+.page-stack, .dashboard-page { animation: frame-arrive .42s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
 @keyframes frame-arrive { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 .page-title { letter-spacing: -.04em; background: linear-gradient(125deg, rgb(var(--c-text)), rgb(var(--c-text) / .82)); -webkit-background-clip: text; }
 .section-title { font-size: 19px; letter-spacing: -.03em; }
