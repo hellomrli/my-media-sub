@@ -4,6 +4,29 @@ My Media Sub 的版本变更记录。新版本写在上方。
 
 升级步骤见对应的 [`docs/upgrade-v*.md`](docs/)；当前版本发布说明摘要也写在 [`README.md`](README.md) 的「版本说明」中。
 
+## 2.8.6
+
+### 界面与弹窗交互
+
+- 修复搜索结果预览与订阅弹窗定位偏移：抽离 `modal-search-preview.html` 并与 `modal-source-switch.html` 一同移至 `<body>` 顶层；将 `.page-stack, .dashboard-page` 入场动画的 `fill-mode` 由 `both` 改为 `backwards`，消除动画结束后残留的 `transform` 包含块对 `position: fixed` 的劫持，新增 28 条长列表与滚动偏移下的真实浏览器视口定位回归。
+- 修复弹窗堆叠与操作细节：转存目录选择弹窗提升至 `z-[60]` 并置于订阅向导之后，支持复位状态与清空根目录自定义目录；统一由 `shell.js` 的 `closeTopDialog()` 按层级逐层响应 `Escape` 关闭，弹窗打开与向导切步自动复位顶部滚动。
+- 为 `/api/update/apply` 与 `/api/backups/restore` 取消前端默认请求超时；修复设置页循环内 3 处静态重复 `id`/`for` 与遗留默认设置页签名称；同步 PWA 静态资源版本至 `2.8.6` 与缓存代次 `v2.8.6-modal-fix-1`。
+
+### 安全与自更新加固
+
+- 认证限流升级为两级防护（软限流 + 凭据校验前硬上限阻断在线爆破），反向代理头缺失时回退对端 IP；安全响应头移至认证外层覆盖 401/403/429 响应；增加 `absolute-form` URI Host 校验并返回专用 `host_forbidden`。
+- 自动化 Token 认证升级为读写锁并行与异步读盘，有效 Token 越权返回 `403 insufficient_scope` 且不计入认证失败限流，收紧操作权限要求。
+- 推送模块提取统一 SSRF 防线：支持 IPv6 方括号剥离、3 秒 DNS 超时、空结果 fail-closed、发送前重新解析并钉死公网 IP 且禁止重定向；校验浏览器推送密钥非空并流式截断异常响应体。
+- 在线自更新仅在启用公钥验签时要求 `.minisig`；固定下载文件名，限制安装包 256 MiB / 校验文件 64 KiB / 解压成员数 4096 / 总解压 512 MiB；强制归档成员仅为普通文件或目录（拒绝软/硬链接）并做解压后复检；原子回滚静态目录；`signature.rs` 使用 `OnceLock` 替代 `Box::leak`。
+- 扩展日志脱敏规则覆盖 Telegram Bot Token、Server酱与常见凭据查询参数；诊断页脱敏私密 URL 主机名；非法 `SERVER_HOST` 直接拒绝启动不再静默回退 `0.0.0.0`。
+
+### 运行时性能、跨平台与工程化
+
+- 夸克客户端复用全局 HTTP 连接池并缓存请求头，消除热路径反复创建客户端；将目录浏览、备份预览恢复、系统诊断、文件统计与更新查找移入 `spawn_blocking`，消除异步主线程阻塞与宿主机路径存在性预言机。
+- 加固多项接口边界：剧集季数钳制 `1..=99`，导入补齐条数/历史/幂等容量上限，Telegram Webhook 先限流验密再反序列化，SSE 先订阅再快照并限并发 32，TMDB 图片代理限域重定向并零拷贝缓存，切源探测限 8 路并发，挂起下载缺 `fid` 递增重试并单次落盘，设置支持清空密钥与独立重载调度器。
+- 修复非 Unix 平台编译问题，补齐 Windows 独占实例锁；加固 Dockerfile 健康检查地址、`docker-entrypoint.sh` 原子切换回滚及发布工作流校验门禁。
+- 升级 `serde_json` 至 `1.0.157` 修复 [`RUSTSEC-2026-0649`](https://rustsec.org/advisories/RUSTSEC-2026-0649)、[`RUSTSEC-2026-0650`](https://rustsec.org/advisories/RUSTSEC-2026-0650) 与 [`RUSTSEC-2026-0659`](https://rustsec.org/advisories/RUSTSEC-2026-0659)，同步刷新已撤回的 `serde`、`serde_core`、`serde_derive`、`pin-project-lite` 与 `ecdsa`，审计保持零例外。API 契约和 JSON Store schema 不变，见 [v2.8.6 升级指南](docs/upgrade-v2.8.6.md)。
+
 ## 2.8.5
 
 - 本地备份先写入并隔离验证，再按大小和份数轮换；单份归档超出预算、写入或校验失败时保留已有备份。请为新旧归档并存和验证目录预留空间。

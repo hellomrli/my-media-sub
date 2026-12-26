@@ -12,6 +12,10 @@ CI 对每次推送执行两套依赖审计：
 
 自 v2.7.2 起 **没有任何被忽略的公告**，两套审计都在零例外下通过。
 
+### 2026-12-26 / v2.8.6 发布复核
+
+发布审计发现原有锁文件中的 `serde_json 1.0.154` 命中 [`RUSTSEC-2026-0649`](https://rustsec.org/advisories/RUSTSEC-2026-0649)、[`RUSTSEC-2026-0650`](https://rustsec.org/advisories/RUSTSEC-2026-0650) 与 [`RUSTSEC-2026-0659`](https://rustsec.org/advisories/RUSTSEC-2026-0659)，另有 5 个传递/直接依赖被标记为 yanked。定点更新 `serde_json` 至 `1.0.157`，并同步刷新 `serde` / `serde_core` / `serde_derive` 至 `1.0.230`、`pin-project-lite` 至 `0.2.19`、`ecdsa` 至 `0.17.1`；全部满足 Rust 1.89 MSRV 与许可证策略，两套审计继续在零例外下通过。
+
 ### 2026-11-27 / v2.8.5 发布复核
 
 发布审计发现 HTTP 客户端间接依赖的 `url 2.5.8` 命中 [`RUSTSEC-2026-0592`](https://rustsec.org/advisories/RUSTSEC-2026-0592)。定点更新至修复版 `2.5.9`，其依赖 `form_urlencoded` 随之更新至 `1.2.3`；其余依赖版本和审计策略不变，未添加忽略项。
