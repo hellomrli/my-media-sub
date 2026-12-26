@@ -1,14 +1,13 @@
 use std::future::Future;
 
-use tokio::sync::OwnedMutexGuard;
-
 use crate::error::{AppError, Result};
 
 /// Once dispatched, a commit owns the serialization lock until both the disk
 /// write and memory update finish, even if its caller is canceled. Merely
 /// holding a borrowed guard around spawn_blocking does not provide this guarantee.
-pub(crate) async fn finish_commit<T, F>(guard: OwnedMutexGuard<()>, commit: F) -> Result<T>
+pub(crate) async fn finish_commit<G, T, F>(guard: G, commit: F) -> Result<T>
 where
+    G: Send + 'static,
     T: Send + 'static,
     F: Future<Output = Result<T>> + Send + 'static,
 {

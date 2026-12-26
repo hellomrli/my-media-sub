@@ -191,6 +191,7 @@
         const response = await apiFetch('/api/update/apply', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
+          timeout: 0,
           body
         });
         const result = await response.json().catch(() => ({}));

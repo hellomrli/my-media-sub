@@ -699,8 +699,87 @@ async fn get_setting_secret(
     }
 
     let settings = state.store.get().await;
-    let value = setting_secret(&settings, &key).unwrap_or_default();
+    // 剔除如 browser_push_subscriptions 这类结构化非字符串密钥，避免返回误导性的 200 ""。
+    let value = setting_secret(&settings, &key).ok_or_else(|| {
+        crate::error::AppError::NotFound("该设置字段不支持明文字符串读取".to_string())
+    })?;
     Ok(Json(Response::ok(SecretFieldResponse { key, value })))
+}
+
+fn validate_optional_http_url(field: &str, value: &str, require_https: bool) -> Result<()> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(AppError::Validation(format!("{field} 不能包含控制字符")));
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| AppError::Validation(format!("{field} 不是合法的 URL")))?;
+    let scheme_ok = if require_https {
+        parsed.scheme() == "https"
+    } else {
+        matches!(parsed.scheme(), "http" | "https")
+    };
+    if !scheme_ok {
+        return Err(AppError::Validation(format!(
+            "{field} 必须使用 {}",
+            if require_https {
+                "https://"
+            } else {
+                "http:// 或 https://"
+            }
+        )));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::Validation(format!(
+            "{field} 不允许内嵌用户名或密码"
+        )));
+    }
+    if let Some(host) = parsed.host_str() {
+        let ip_candidate = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(host);
+        if let Ok(std::net::IpAddr::V4(v4)) = ip_candidate.parse::<std::net::IpAddr>() {
+            if v4.is_link_local() {
+                return Err(AppError::Validation(format!(
+                    "{field} 不允许指向链路本地/云元数据地址"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn clear_setting_secret(settings: &mut crate::models::Settings, key: &str) -> Result<()> {
+    match key {
+        "aria2_secret" => settings.aria2_secret.clear(),
+        "quark_cookie" => settings.quark_cookie.clear(),
+        "quark_signin_cookie" => settings.quark_signin_cookie.clear(),
+        "pansou_api_url" => settings.pansou_api_url.clear(),
+        "tmdb_api_key" => settings.tmdb_api_key.clear(),
+        "wecom_bot_url" => settings.wecom_bot_url.clear(),
+        "bark_url" => settings.bark_url.clear(),
+        "wxpusher_app_token" => settings.wxpusher_app_token.clear(),
+        "telegram_bot_token" => settings.telegram_bot_token.clear(),
+        "telegram_bot_webhook_path_secret" => settings.telegram_bot_webhook_path_secret.clear(),
+        "telegram_bot_webhook_secret" => settings.telegram_bot_webhook_secret.clear(),
+        "gotify_token" => settings.gotify_token.clear(),
+        "pushplus_token" => settings.pushplus_token.clear(),
+        "serverchan_key" => settings.serverchan_key.clear(),
+        "webhook_secret" => settings.webhook_secret.clear(),
+        "webhook_previous_secret" => settings.webhook_previous_secret.clear(),
+        "app_password" => {
+            return Err(AppError::Validation(
+                "不能清空管理员密码（登录层会拒绝空密码）".to_string(),
+            ));
+        }
+        _ => {
+            return Err(AppError::Validation(format!("不支持清空密钥字段: {key}")));
+        }
+    }
+    Ok(())
 }
 
 fn non_empty_string(value: &serde_json::Value) -> Option<String> {
@@ -754,8 +833,41 @@ async fn update_settings(
 ) -> Result<impl IntoResponse> {
     let previous = state.store.get().await;
 
+    let mut secrets_to_clear: Vec<String> = Vec::new();
     for (key, value) in &req {
         match key.as_str() {
+            "clear_secrets" => {
+                let items = value.as_array().ok_or_else(|| {
+                    AppError::Validation("clear_secrets 必须为字符串数组".to_string())
+                })?;
+                let mut probe = previous.clone();
+                for item in items {
+                    let field = item.as_str().map(str::trim).ok_or_else(|| {
+                        AppError::Validation("clear_secrets 数组元素必须为字符串".to_string())
+                    })?;
+                    clear_setting_secret(&mut probe, field)?;
+                    secrets_to_clear.push(field.to_string());
+                }
+            }
+            "aria2_rpc_url" | "gotify_url" | "bark_url" => {
+                if let Some(url) = value.as_str() {
+                    if !is_secret_mask(url) {
+                        validate_optional_http_url(key, url, false)?;
+                    }
+                }
+            }
+            "pansou_api_url" => {
+                if let Some(url) = non_mask_secret(value) {
+                    validate_optional_http_url(key, &url, false)?;
+                }
+            }
+            "wecom_bot_url" | "telegram_bot_webhook_public_url" => {
+                if let Some(url) = value.as_str() {
+                    if !is_secret_mask(url) {
+                        validate_optional_http_url(key, url, true)?;
+                    }
+                }
+            }
             "allowed_hosts" => {
                 // 自锁保护：白名单一旦不含当前请求的 Host，保存成功的下一秒起
                 // UI 与 API 就全部 403，而白名单没有环境变量逃生舱，只能停服手改
@@ -788,6 +900,9 @@ async fn update_settings(
     let updated = state
         .store
         .update(|settings| {
+            for clear_key in &secrets_to_clear {
+                let _ = clear_setting_secret(settings, clear_key);
+            }
             // 只更新允许的字段
             for (key, value) in req {
                 match key.as_str() {
@@ -1250,19 +1365,28 @@ async fn update_settings(
         })
         .await?;
 
+    // 双调度器 reload 独立执行并汇总错误，避免第一个失败时跳过第二个。
+    let mut reload_errors = Vec::new();
     if previous.subscription_scheduler_enabled != updated.subscription_scheduler_enabled
         || previous.subscription_check_interval_minutes
             != updated.subscription_check_interval_minutes
         || previous.quark_cookie != updated.quark_cookie
     {
-        state.scheduler.reload().await?;
+        if let Err(err) = state.scheduler.reload().await {
+            reload_errors.push(format!("订阅调度器重载失败: {err}"));
+        }
     }
     if previous.quark_signin_enabled != updated.quark_signin_enabled
         || previous.quark_signin_hour != updated.quark_signin_hour
         || previous.quark_cookie != updated.quark_cookie
         || previous.quark_signin_cookie != updated.quark_signin_cookie
     {
-        state.quark_signin_scheduler.reload().await?;
+        if let Err(err) = state.quark_signin_scheduler.reload().await {
+            reload_errors.push(format!("签到调度器重载失败: {err}"));
+        }
+    }
+    if !reload_errors.is_empty() {
+        return Err(AppError::Internal(reload_errors.join("；")));
     }
 
     Ok(Json(Response::ok(public_settings(updated)?)))

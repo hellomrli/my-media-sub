@@ -4,7 +4,7 @@ use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 
 use crate::error::{AppError, Result};
 use crate::store::schema::{decode_store_json, write_versioned_json_atomic_async, StoreKind};
@@ -45,11 +45,20 @@ pub struct AutomationTokenStatus {
     pub revoked_at: Option<i64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenAuthOutcome {
+    Authorized,
+    InsufficientScope,
+    Invalid,
+}
+
 #[derive(Clone)]
 pub struct AutomationTokenStore {
     path: PathBuf,
     record: Arc<RwLock<Option<AutomationTokenRecord>>>,
-    save_lock: Arc<Mutex<()>>,
+    /// 读写串行化锁：rotate/revoke/刷写时间戳取独占写锁，
+    /// 热路径并发认证取共享读锁——既避免撤销期间读到旧状态，又不让并发 Bearer 请求互相阻塞。
+    save_lock: Arc<RwLock<()>>,
 }
 
 impl AutomationTokenStore {
@@ -57,12 +66,12 @@ impl AutomationTokenStore {
         Self {
             path: path.into(),
             record: Arc::new(RwLock::new(None)),
-            save_lock: Arc::new(Mutex::new(())),
+            save_lock: Arc::new(RwLock::new(())),
         }
     }
 
     pub async fn load(&self) -> Result<()> {
-        let guard = self.save_lock.clone().lock_owned().await;
+        let guard = self.save_lock.clone().write_owned().await;
         let store = self.clone();
         finish_commit(guard, async move { store.load_locked().await }).await
     }
@@ -72,7 +81,8 @@ impl AutomationTokenStore {
             ensure_store_can_initialize(&self.path, StoreKind::AutomationToken)?;
             return Ok(());
         }
-        let bytes = std::fs::read(&self.path)
+        let bytes = tokio::fs::read(&self.path)
+            .await
             .map_err(|e| AppError::Database(format!("读取自动化 Token 失败: {e}")))?;
         set_file_mode(&self.path, 0o600)?;
 
@@ -139,13 +149,13 @@ impl AutomationTokenStore {
         // 持锁覆盖「落盘 + 内存更新」整个区间，避免与 authenticate 的
         // 读-改-写交错：否则 authenticate 可能把旧记录（含 last_used_at）
         // 覆写回盘，新 token 在重启后凭空消失。
-        let save_guard = self.save_lock.clone().lock_owned().await;
+        let save_guard = self.save_lock.clone().write_owned().await;
         let status = self.commit_locked(record, save_guard).await?;
         Ok((token, status))
     }
 
     pub async fn revoke(&self) -> Result<AutomationTokenStatus> {
-        let save_guard = self.save_lock.clone().lock_owned().await;
+        let save_guard = self.save_lock.clone().write_owned().await;
         let Some(mut record) = self.record.read().await.clone() else {
             return Err(AppError::NotFound("尚未配置自动化 Token".into()));
         };
@@ -154,34 +164,68 @@ impl AutomationTokenStore {
     }
 
     pub async fn authenticate(&self, token: &str, required_scope: &str) -> bool {
-        // 持锁覆盖整个读-改-写，与 rotate/revoke 串行化，避免写回旧记录
-        // 覆盖新轮换的 token。
-        let save_guard = self.save_lock.clone().lock_owned().await;
-        let Some(mut record) = self.record.read().await.clone() else {
-            return false;
+        matches!(
+            self.authenticate_outcome(token, Some(required_scope)).await,
+            TokenAuthOutcome::Authorized
+        )
+    }
+
+    /// 区分「凭据无效/过期/撤销」与「凭据有效但权限不足」，并避免热路径互相阻塞。
+    pub async fn authenticate_outcome(
+        &self,
+        token: &str,
+        required_scope: Option<&str>,
+    ) -> TokenAuthOutcome {
+        let (record, now) = {
+            // 共享读锁：并发 Bearer 请求完全并行；但若有 rotate/revoke 正在提交，
+            // 必须等待写锁释放，确保已落盘撤销的 Token 绝不会被放行。
+            let _read_guard = self.save_lock.read().await;
+            let Some(record) = self.record.read().await.clone() else {
+                return TokenAuthOutcome::Invalid;
+            };
+            let now = unix_now();
+            if record.revoked_at.is_some()
+                || record.expires_at.is_some_and(|expires| expires <= now)
+                || !constant_time_eq(&record.hash, &token_hash(token))
+            {
+                return TokenAuthOutcome::Invalid;
+            }
+            let Some(scope) = required_scope else {
+                return TokenAuthOutcome::InsufficientScope;
+            };
+            if !scope_allows(&record.scopes, scope) {
+                return TokenAuthOutcome::InsufficientScope;
+            }
+            (record, now)
         };
-        let now = unix_now();
-        if record.revoked_at.is_some()
-            || record.expires_at.is_some_and(|expires| expires <= now)
-            || !scope_allows(&record.scopes, required_scope)
-            || !constant_time_eq(&record.hash, &token_hash(token))
-        {
-            return false;
-        }
+        // 仅在需要节流更新 last_used_at 时尝试获取写锁；若与并发轮换/写盘冲突，
+        // 跳过本次时间戳更新而不是阻塞正常请求，且拿锁后复核 hash 防止覆盖新轮换 Token。
         if record
             .last_used_at
             .is_none_or(|last| now.saturating_sub(last) >= 60)
         {
-            record.last_used_at = Some(now);
-            let _ = self.commit_locked(record, save_guard).await;
+            if let Ok(save_guard) = self.save_lock.clone().try_write_owned() {
+                let latest = self.record.read().await.clone();
+                if let Some(mut latest) = latest {
+                    if latest.hash == record.hash
+                        && latest.revoked_at.is_none()
+                        && latest
+                            .last_used_at
+                            .is_none_or(|last| now.saturating_sub(last) >= 60)
+                    {
+                        latest.last_used_at = Some(now);
+                        let _ = self.commit_locked(latest, save_guard).await;
+                    }
+                }
+            }
         }
-        true
+        TokenAuthOutcome::Authorized
     }
 
     async fn commit_locked(
         &self,
         record: AutomationTokenRecord,
-        guard: OwnedMutexGuard<()>,
+        guard: OwnedRwLockWriteGuard<()>,
     ) -> Result<AutomationTokenStatus> {
         let store = self.clone();
         finish_commit(guard, async move {
@@ -236,7 +280,7 @@ mod tests {
         gate.wait().await;
         revoke.abort();
         assert!(revoke.await.unwrap_err().is_cancelled());
-        assert!(store.save_lock.try_lock().is_err());
+        assert!(store.save_lock.try_write().is_err());
         let reader = store.clone();
         let credential = token.clone();
         let auth = tokio::spawn(async move { reader.authenticate(&credential, "read").await });

@@ -69,11 +69,28 @@ struct SearchResponse {
     total_count: usize,
 }
 
+const MAX_SEARCH_LIMIT: usize = 100;
+const MAX_SEARCH_PROBE_FILES: usize = 200;
+const MAX_SEARCH_KEYWORD_LEN: usize = 200;
+
 /// 搜索资源
 async fn search(
     State(state): State<Arc<SearchState>>,
-    Json(req): Json<SearchRequest>,
+    Json(mut req): Json<SearchRequest>,
 ) -> Result<impl IntoResponse> {
+    let keyword = req.keyword.trim();
+    if keyword.is_empty() {
+        return Err(AppError::Validation("搜索关键词不能为空".to_string()));
+    }
+    if keyword.chars().count() > MAX_SEARCH_KEYWORD_LEN {
+        return Err(AppError::Validation(format!(
+            "搜索关键词长度不能超过 {} 个字符",
+            MAX_SEARCH_KEYWORD_LEN
+        )));
+    }
+    req.keyword = keyword.to_string();
+    req.limit = req.limit.clamp(1, MAX_SEARCH_LIMIT);
+    req.max_files = req.max_files.clamp(1, MAX_SEARCH_PROBE_FILES);
     let deadline = Instant::now() + SEARCH_BUDGET;
     let settings = state.settings_store.get().await;
     let pansou_api_url = settings.pansou_api_url.trim().to_string();

@@ -199,7 +199,7 @@ pub fn redact_sensitive(value: &str) -> String {
     // api_key（TMDB）、kps/vcode/sign（夸克移动端）、token/cookie 等。
     static KEY_VALUE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)(?:^|[?&;=\s(])(api[_-]?key|apikey|kps|vcode|signature|sign|token|secret|password|passcode|cookie|authorization)=([^&\s]+)",
+            r"(?i)(^|[?&;=\s(])(api[_-]?key|apikey|sendkey|access_token|key|kps|vcode|signature|sign|token|secret|password|passcode|cookie|authorization)=([^&\s]+)",
         )
         .expect("valid sensitive key regex")
     });
@@ -209,9 +209,19 @@ pub fn redact_sensitive(value: &str) -> String {
     static QUARK_SHARE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(pan\.quark\.cn/s/)[A-Za-z0-9_-]+").expect("valid quark share regex")
     });
-    let value = KEY_VALUE.replace_all(value, "$1=[REDACTED]");
+    static TELEGRAM_BOT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\bbot\d+:[A-Za-z0-9_-]{10,}\b").expect("valid telegram bot token regex")
+    });
+    static SERVERCHAN_KEY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\bSCT[A-Za-z0-9]{8,}\b").expect("valid serverchan key regex")
+    });
+    let value = KEY_VALUE.replace_all(value, "$1$2=[REDACTED]");
     let value = HEADER.replace_all(&value, "$1: [REDACTED]");
-    QUARK_SHARE.replace_all(&value, "$1[REDACTED]").into_owned()
+    let value = QUARK_SHARE.replace_all(&value, "$1[REDACTED]");
+    let value = TELEGRAM_BOT.replace_all(&value, "bot[REDACTED]");
+    SERVERCHAN_KEY
+        .replace_all(&value, "SCT[REDACTED]")
+        .into_owned()
 }
 
 pub fn redact_url(value: &str) -> String {
@@ -381,6 +391,8 @@ fn sync_parent_dir(path: &Path) -> Result<()> {
                 .map_err(|e| AppError::Database(format!("同步目录失败: {}", e)))?;
         }
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
@@ -568,6 +580,23 @@ mod tests {
         assert!(!value.contains("token=secret"));
         assert!(!value.contains("k=v"));
         assert!(value.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn redact_sensitive_covers_telegram_wecom_and_serverchan() {
+        let tg = redact_sensitive(
+            "https://api.telegram.org/bot123456:AAFakeSecretToken_12345/sendMessage",
+        );
+        assert!(!tg.contains("AAFakeSecretToken_12345"));
+        assert!(tg.contains("bot[REDACTED]"));
+
+        let wecom =
+            redact_sensitive("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=WECOMSECRET");
+        assert!(!wecom.contains("WECOMSECRET"));
+
+        let sct = redact_sensitive("https://sctapi.ftqq.com/SCT1234567890ABCDEF.send");
+        assert!(!sct.contains("SCT1234567890ABCDEF"));
+        assert!(sct.contains("SCT[REDACTED]"));
     }
 
     #[test]

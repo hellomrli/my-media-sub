@@ -39,7 +39,18 @@ impl Config {
 
         // 环境变量覆盖
         if let Ok(host) = std::env::var("SERVER_HOST") {
-            config.server.host = host;
+            let trimmed = host.trim();
+            if trimmed.eq_ignore_ascii_case("localhost") {
+                config.server.host = "127.0.0.1".to_string();
+            } else {
+                trimmed.parse::<std::net::IpAddr>().map_err(|e| {
+                    AppError::Config(format!(
+                        "Invalid SERVER_HOST '{}': {}（必须为合法 IP 地址或 localhost，拒绝回退到 0.0.0.0）",
+                        trimmed, e
+                    ))
+                })?;
+                config.server.host = trimmed.to_string();
+            }
         }
         if let Ok(port) = std::env::var("SERVER_PORT") {
             config.server.port = port

@@ -61,8 +61,8 @@
                   <div class="space-y-3" x-show="settings.custom_categories && settings.custom_categories.length > 0">
                     <template x-for="category in settings.custom_categories" :key="category.id">
                       <div>
-                        <label class="field-label" x-text="(category.name || '自定义类别') + '下载目录'" for="field-category-aria2-dir"></label>
-                        <input type="text" x-model="category.aria2_dir" placeholder="/downloads/自定义类别" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text"  id="field-category-aria2-dir"/>
+                        <label class="field-label" x-text="(category.name || '自定义类别') + '下载目录'" :for="'field-category-aria2-dir-' + category.id"></label>
+                        <input type="text" x-model="category.aria2_dir" placeholder="/downloads/自定义类别" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text" :id="'field-category-aria2-dir-' + category.id"/>
                       </div>
                     </template>
                   </div>
@@ -201,12 +201,12 @@
                   <template x-for="(category, index) in settings.custom_categories" :key="category.id">
                     <div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto] gap-3 md:items-end">
                       <div>
-                        <label class="field-label" for="field-category-name">类别名称</label>
-                        <input type="text" x-model="category.name" placeholder="纪录片" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text"  id="field-category-name"/>
+                        <label class="field-label" :for="'field-category-name-' + category.id">类别名称</label>
+                        <input type="text" x-model="category.name" placeholder="纪录片" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text" :id="'field-category-name-' + category.id"/>
                       </div>
                       <div>
-                        <label class="field-label" for="field-category-dir">目录</label>
-                        <input type="text" x-model="category.dir" placeholder="/纪录片" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text"  id="field-category-dir"/>
+                        <label class="field-label" :for="'field-category-dir-' + category.id">目录</label>
+                        <input type="text" x-model="category.dir" placeholder="/纪录片" class="w-full px-4 py-2 bg-app border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-text" :id="'field-category-dir-' + category.id"/>
                       </div>
                       <button type="button" @click="removeCustomCategory(index)" class="btn-secondary h-10 px-3 rounded-lg grid place-items-center transition-colors" aria-label="删除自定义类别" title="删除自定义类别">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 7h12M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2m-8 0l1 13h8l1-13" /></svg>

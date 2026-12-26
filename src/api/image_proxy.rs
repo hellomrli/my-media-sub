@@ -1,5 +1,5 @@
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     extract::{Path, State},
     http::{header, HeaderValue, StatusCode},
     response::Response,
@@ -21,7 +21,7 @@ const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Clone)]
 struct CachedImage {
     content_type: String,
-    body: Vec<u8>,
+    body: Bytes,
 }
 
 struct ImageProxyState {
@@ -87,7 +87,7 @@ async fn tmdb_image(
     }
 
     let url = format!("https://image.tmdb.org/t/p/{size}/{file_name}");
-    let upstream = http_pool::medium_client()
+    let upstream = http_pool::tmdb_image_client()
         .get(&url)
         .header(
             reqwest::header::ACCEPT,
@@ -131,7 +131,10 @@ async fn tmdb_image(
         return Err(AppError::Validation("TMDB 图片大小不合法".to_string()));
     }
 
-    let image = CachedImage { content_type, body };
+    let image = CachedImage {
+        content_type,
+        body: Bytes::from(body),
+    };
     let mut cache = state.cache.write().await;
     while !cache.contains_key(&cache_key)
         && (cache.len() >= MAX_CACHE_ENTRIES

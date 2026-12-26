@@ -89,8 +89,49 @@ impl InstanceLock {
         Ok(Self { _file: file, path })
     }
 
-    /// 非 Unix 平台没有 flock；退化为只写 pid 的标记文件（不提供互斥）。
-    #[cfg(not(unix))]
+    /// Windows 平台使用 `share_mode(0)` 独占打开 `.lock` 文件提供单实例互斥保护。
+    #[cfg(windows)]
+    pub fn acquire(data_dir: &Path) -> Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        std::fs::create_dir_all(data_dir).map_err(|error| {
+            AppError::Database(format!("创建数据目录 {} 失败: {error}", data_dir.display()))
+        })?;
+        let path = data_dir.join(LOCK_FILE_NAME);
+        let mut file = match OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.raw_os_error() == Some(32) => {
+                return Err(AppError::Validation(format!(
+                    "数据目录 {} 已被另一个 my-media-sub 实例占用。\
+                     业务状态是整份 JSON 覆盖写，两个实例共用同一 DATA_DIR 会互相覆盖数据\
+                     并可能重复执行同一个作业。请先停止另一个实例；\
+                     若确认没有其它实例，可删除 {} 后重试。",
+                    data_dir.display(),
+                    path.display()
+                )));
+            }
+            Err(error) => {
+                return Err(AppError::Database(format!(
+                    "锁定数据目录 {} 失败: {error}",
+                    data_dir.display()
+                )));
+            }
+        };
+        let _ = file.set_len(0);
+        let _ = writeln!(file, "{}", std::process::id());
+        let _ = file.flush();
+        Ok(Self { _file: file, path })
+    }
+
+    /// 其它非 Unix/Windows 平台没有 flock；退化为只写 pid 的标记文件（不提供互斥）。
+    #[cfg(not(any(unix, windows)))]
     pub fn acquire(data_dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(data_dir).map_err(|error| {
             AppError::Database(format!("创建数据目录 {} 失败: {error}", data_dir.display()))
@@ -106,7 +147,7 @@ impl InstanceLock {
             })?;
         let _ = writeln!(file, "{}", std::process::id());
         tracing::warn!("当前平台不支持 flock，未启用单实例互斥保护");
-        Ok(Self { file, path })
+        Ok(Self { _file: file, path })
     }
 
     pub fn path(&self) -> &Path {
@@ -134,7 +175,7 @@ impl InstanceLock {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -1094,9 +1094,17 @@ impl SubscriptionTransferService {
             }
         };
 
-        let mut submitted = 0usize;
+        let mut submitted_items: Vec<(String, String, String, String)> = Vec::new();
+        let mut failed_fids: Vec<String> = Vec::new();
         for (fid, name, dir) in &retryable {
             let Some(info) = infos.iter().find(|info| info.id == *fid) else {
+                // 网盘中已不存在该文件（或未能返回下载信息）时必须递增 attempts，
+                // 避免该条目永久滞留在 pending_downloads 并每轮触发夸克接口调用。
+                warn!(
+                    "待下载对账未在网盘找到文件 {}（fid {}），计入一次重试失败",
+                    name, fid
+                );
+                failed_fids.push(fid.clone());
                 continue;
             };
             let aria2 = Aria2Client::new(
@@ -1110,47 +1118,51 @@ impl SubscriptionTransferService {
             {
                 Ok(gid) => {
                     info!("待下载对账已重新提交 {}（gid {}）", name, gid);
-                    self.subscription_store
-                        .update(subscription_id, |sub| {
-                            // 必须在 retain 之前取出 target_dir：下载监控用它匹配
-                            // 完成记录（file_reference），为空会让重试成功的下载
-                            // 永远无法被识别为完成。
-                            let target_dir = sub
-                                .pending_downloads
-                                .iter()
-                                .find(|item| item.fid == *fid)
-                                .map(|item| item.target_dir.clone())
-                                .unwrap_or_default();
-                            sub.pending_downloads.retain(|item| item.fid != *fid);
-                            sub.sync_downloads.push(
-                                crate::models::subscription::SyncDownloadRecord {
-                                    gid: gid.clone(),
-                                    file_name: info.file_name.clone(),
-                                    download_dir: dir.clone(),
-                                    target_dir,
-                                    submitted_at: unix_now(),
-                                    completed_at: None,
-                                },
-                            );
-                        })
-                        .await?;
-                    submitted += 1;
+                    submitted_items.push((fid.clone(), gid, info.file_name.clone(), dir.clone()));
                 }
                 Err(error) => {
                     warn!("待下载对账重新提交 {} 失败: {}", name, error);
-                    self.subscription_store
-                        .update(subscription_id, |sub| {
-                            if let Some(item) = sub
-                                .pending_downloads
-                                .iter_mut()
-                                .find(|item| item.fid == *fid)
-                            {
-                                item.attempts = item.attempts.saturating_add(1);
-                            }
-                        })
-                        .await?;
+                    failed_fids.push(fid.clone());
                 }
             }
+        }
+
+        let submitted = submitted_items.len();
+        if !submitted_items.is_empty() || !failed_fids.is_empty() {
+            let now = unix_now();
+            self.subscription_store
+                .update(subscription_id, |sub| {
+                    for (fid, gid, file_name, dir) in &submitted_items {
+                        // 必须在 retain 之前取出 target_dir：下载监控用它匹配完成记录（file_reference）。
+                        let target_dir = sub
+                            .pending_downloads
+                            .iter()
+                            .find(|item| item.fid == *fid)
+                            .map(|item| item.target_dir.clone())
+                            .unwrap_or_default();
+                        sub.pending_downloads.retain(|item| item.fid != *fid);
+                        sub.sync_downloads
+                            .push(crate::models::subscription::SyncDownloadRecord {
+                                gid: gid.clone(),
+                                file_name: file_name.clone(),
+                                download_dir: dir.clone(),
+                                target_dir,
+                                submitted_at: now,
+                                completed_at: None,
+                            });
+                    }
+                    for fid in &failed_fids {
+                        if let Some(item) = sub
+                            .pending_downloads
+                            .iter_mut()
+                            .find(|item| item.fid == *fid)
+                        {
+                            item.attempts = item.attempts.saturating_add(1);
+                        }
+                    }
+                    sub.updated_at = now;
+                })
+                .await?;
         }
         Ok(submitted)
     }

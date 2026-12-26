@@ -996,10 +996,17 @@
       return this.subscriptionWizardStepIndex() < this.subscriptionWizardSteps.length - 1;
     },
 
+    scrollSubscriptionDialogToTop() {
+      if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+      const dialog = document.querySelector('[data-media-editor]');
+      if (dialog) dialog.scrollTop = 0;
+    },
+
     previousSubscriptionStep() {
       const index = this.subscriptionWizardStepIndex();
       if (index <= 0) return;
       this.subscriptionDialogTab = this.subscriptionWizardSteps[index - 1].id;
+      this.scrollSubscriptionDialogToTop();
     },
 
     async nextSubscriptionStep() {
@@ -1007,6 +1014,7 @@
       if (index >= this.subscriptionWizardSteps.length - 1) return;
       if (this.subscriptionDialogTab === 'content' && !await this.validateSubscriptionResourceSelection()) return;
       this.subscriptionDialogTab = this.subscriptionWizardSteps[index + 1].id;
+      this.scrollSubscriptionDialogToTop();
       if (this.subscriptionDialogTab === 'rename' && !this.renamePreview && this.newSubscription.preview_samples) {
         this.previewSubscriptionRename(true);
       }
@@ -2284,6 +2292,11 @@
       await this.loadTransferBrowse(current.fid);
     },
 
+    closeTransferModal() {
+      this.showTransferModal = false;
+      this.transferingForSubscription = false;
+    },
+
     async confirmTransfer() {
       // 订阅向导里选目录：写回 target_fid/path，不发起转存
       if (this.transferingForSubscription) {
@@ -2294,9 +2307,11 @@
           this.newSubscription.target_dir_name = this.transferTargetPath.startsWith('/')
             ? this.transferTargetPath
             : `/${this.transferTargetPath.split(' / ').filter(Boolean).join('/')}`;
+        } else {
+          this.newSubscription.custom_dir = false;
+          this.newSubscription.target_dir_name = '';
         }
-        this.showTransferModal = false;
-        this.transferingForSubscription = false;
+        this.closeTransferModal();
         this.transferTargetResult = null;
         this.showNotification('success', '已选择目标目录');
         return;
@@ -2307,8 +2322,7 @@
       // 不实现不可达的手动转存分支，避免误导后续维护。
       if (!this.transferTargetResult) return;
 
-      this.showTransferModal = false;
-      this.transferingForSubscription = false;
+      this.closeTransferModal();
     },
 
     async selectQuickDir(dirType) {

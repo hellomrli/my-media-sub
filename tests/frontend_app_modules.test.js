@@ -376,3 +376,33 @@ test('settings overview summarises pending required items for the collapsed mobi
   store.toggleSettingsOverview();
   assert.equal(store.settingsOverviewOpen, true);
 });
+
+test('closeTopDialog closes only the highest open modal layer per Escape press', () => {
+  const store = app();
+  store.showSubscriptionDialog = true;
+  store.showTransferModal = true;
+  store.transferingForSubscription = true;
+  store.showAria2DirDialog = true;
+  store.showDangerConfirmDialog = true;
+  let dangerResolved = null;
+  store._dangerConfirmResolve = approved => { dangerResolved = approved; };
+
+  assert.equal(store.closeTopDialog(), true);
+  assert.equal(store.showDangerConfirmDialog, false);
+  assert.equal(dangerResolved, false);
+  assert.equal(store.showAria2DirDialog, true, '底层 Aria2 目录弹窗应保持打开');
+  assert.equal(store.showSubscriptionDialog, true, '底层订阅表单应保持打开');
+
+  assert.equal(store.closeTopDialog(), true);
+  assert.equal(store.showAria2DirDialog, false);
+  assert.equal(store.showTransferModal, true, '次高层网盘目录弹窗应保持打开');
+
+  assert.equal(store.closeTopDialog(), true);
+  assert.equal(store.showTransferModal, false);
+  assert.equal(store.transferingForSubscription, false, '关闭网盘目录弹窗应复位订阅标记');
+  assert.equal(store.showSubscriptionDialog, true, '底层订阅表单不应被连锁关闭');
+
+  assert.equal(store.closeTopDialog(), true);
+  assert.equal(store.showSubscriptionDialog, false);
+  assert.equal(store.closeTopDialog(), false);
+});

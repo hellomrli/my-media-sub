@@ -1,0 +1,81 @@
+  <!-- 搜索结果预览与创建入口 -->
+  <div x-show="showSearchResultPreview" @click.self="closeSearchResultPreview()" class="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50" style="display: none;">
+    <div class="app-panel dialog-panel search-preview-dialog" @click.stop @keydown.tab="trapDialogFocus($event)" role="dialog" aria-modal="true" aria-label="资源预览与添加" tabindex="-1" x-effect="if (showSearchResultPreview) focusDialog($el)">
+      <template x-if="selectedSearchResult">
+        <div>
+          <div class="search-preview-header">
+            <div class="min-w-0">
+              <span class="panel-eyebrow">RESOURCE PREVIEW</span>
+              <h3 x-text="searchResultTitle(selectedSearchResult)"></h3>
+              <p><span x-text="selectedSearchResult.source || '未知来源'"></span><span> · </span><span x-text="selectedSearchResultInsight.host || selectedSearchResult.url"></span></p>
+            </div>
+            <button @click="closeSearchResultPreview()" class="icon-button" aria-label="关闭资源预览">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-width="2" d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+
+          <div class="search-preview-layout" :class="{'is-text-only': !searchResultPoster(selectedSearchResult)}">
+            <div class="search-preview-visual">
+              <template x-if="searchResultPoster(selectedSearchResult)">
+                <div class="search-preview-poster">
+                  <div class="search-result-poster-fallback"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 5h16v14H4zM8 3v4m8-4v4M4 10h16"/></svg><span>MEDIA/SUB</span></div>
+                  <img :src="searchResultPoster(selectedSearchResult)" :alt="searchResultTitle(selectedSearchResult)" referrerpolicy="no-referrer" @error="handleSearchResultImageError($event, selectedSearchResult)" @load="handleRemoteImageLoad($event)" />
+                </div>
+              </template>
+              <div class="search-preview-score" :class="'is-' + selectedSearchResultInsight.tone" :style="'--score:' + selectedSearchResultInsight.score">
+                <div><strong x-text="selectedSearchResultInsight.score"></strong><span>质量分</span></div>
+                <p x-text="selectedSearchResultInsight.grade + '资源'"></p>
+              </div>
+            </div>
+
+            <div class="search-preview-details">
+              <div class="search-preview-badges"><span :class="searchResultValidityBadgeClass(selectedSearchResult)" x-text="searchResultValidityLabel(selectedSearchResult)"></span><span class="badge badge-primary" x-text="cloudTypeLabel(selectedSearchResult.cloud_type)"></span><span class="badge badge-muted" x-text="searchResultUpdateLabel(selectedSearchResult)"></span></div>
+
+              <div class="search-preview-tags">
+                <template x-for="tag in selectedSearchResultInsight.tags" :key="tag"><span x-text="tag"></span></template>
+                <span x-show="selectedSearchResultInsight.tags.length === 0">未识别到清晰度或编码标签</span>
+              </div>
+
+              <div class="search-preview-facts">
+                <div><span>文件</span><strong x-text="selectedSearchResultInsight.fileCount || '-' "></strong></div>
+                <div><span>视频</span><strong x-text="selectedSearchResultInsight.videoCount || '-' "></strong></div>
+                <div><span>剧集</span><strong x-text="selectedSearchResultInsight.episodeCount || '-' "></strong></div>
+                <div><span>总容量</span><strong x-text="selectedSearchResultInsight.totalSize ? formatSize(selectedSearchResultInsight.totalSize) : '-' "></strong></div>
+              </div>
+
+              <div x-show="selectedSearchResultInsight.risks.length > 0" class="search-preview-warning">
+                <strong>转存前请留意</strong>
+                <p x-text="selectedSearchResultInsight.risks.join('；')"></p>
+              </div>
+              <div x-show="selectedSearchResultInsight.risks.length === 0" class="search-preview-safe"><span>✓</span><p>未发现明显的失效、广告或跨季合集风险。</p></div>
+
+              <div class="search-preview-link">
+                <span>分享链接</span>
+                <code x-text="selectedSearchResult.url"></code>
+                <button @click="copyText(selectedSearchResult.url)">复制</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="search-preview-files">
+            <div class="search-preview-section-heading">
+              <div><h4>文件预览</h4><p x-text="selectedSearchResultFiles.length ? ('展示前 ' + Math.min(selectedSearchResultFiles.length, 40) + ' 项') : '搜索时未启用文件嗅探或分享为空'"></p></div>
+              <span x-text="searchResultFileSummary(selectedSearchResult)"></span>
+            </div>
+            <div x-show="selectedSearchResultFiles.length > 0" class="search-preview-file-list">
+              <template x-for="(file, index) in selectedSearchResultFiles.slice(0, 40)" :key="'search-file-' + (file.fid || file.file_key || 'missing') + '-' + index">
+                <div><span class="search-preview-file-icon" :class="file.is_dir ? 'is-folder' : ''" x-text="file.is_dir ? 'DIR' : 'FILE'"></span><strong x-text="file.name"></strong><small x-text="!file.is_dir && file.size ? formatSize(file.size) : '-' "></small></div>
+              </template>
+            </div>
+            <div x-show="selectedSearchResultFiles.length === 0" class="search-preview-file-empty">暂无文件明细，可打开原始链接确认内容。</div>
+          </div>
+
+          <div class="search-preview-actions">
+            <a :href="safeExternalUrl(selectedSearchResult.url)" target="_blank" rel="noopener noreferrer" class="btn-secondary">打开原始分享</a>
+            <button @click="startSearchResultAction('once')" class="btn-secondary"><span>立即转存</span><small>只保存当前资源</small></button>
+            <button @click="startSearchResultAction('continuous')" class="btn-primary"><span>创建追更订阅</span><small>持续检查后续更新</small></button>
+          </div>
+        </div>
+      </template>
+    </div>
+  </div>

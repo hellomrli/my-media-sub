@@ -408,6 +408,44 @@ try {
   await waitFor(() => evaluate("document.querySelector('.search-preview-poster img')?.naturalWidth > 0"), 'preview fallback image');
   await onStore('store.closeSearchResultPreview();');
 
+  // 回归校验：大量搜索结果撑长页面并滚动后，搜索结果预览弹窗仍必须严格居中在当前视口内，
+  // 不得因 .page-stack 残留 transform 或 DOM 嵌套导致弹窗漂移到屏幕下方。
+  await cdp('Emulation.setDeviceMetricsOverride', {width: 1440, height: 900, deviceScaleFactor: 1, mobile: false});
+  const manyFixtures = Array.from({length: 28}, (_, index) => ({
+    unique_id: `long-list-${index}`,
+    note: `长列表测试剧集 ${index + 1} 4K`,
+    images: [],
+    url: `https://pan.quark.cn/s/longlist${index}`,
+    cloud_type: 'quark',
+    is_valid: true
+  }));
+  await onStore(`store.setSearchViewMode('poster'); store.searchResults = ${JSON.stringify(manyFixtures)}.map(item => store.prepareSearchResult(item)); store.searchHasRun = true;`);
+  await waitFor(() => evaluate("document.querySelectorAll('.search-result-card').length === 28"), 'long search results list');
+  await waitFor(() => evaluate("document.querySelector('.search-page').getAnimations().every(a => a.playState === 'finished')"), 'search page arrival animation finishes');
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.search-page')).transform"), 'none', 'search-page must not keep a residual transform after arrival animation');
+  for (const scrollTop of [0, 900]) {
+    await evaluate(`document.querySelector('.app-content').scrollTop = ${scrollTop};`);
+    await onStore("store.openSearchResultPreview(store.searchResults[0]);");
+    await waitFor(() => evaluate("!!document.querySelector('.search-preview-dialog') && document.querySelector('.search-preview-dialog').checkVisibility()"), `preview visible at scrollTop=${scrollTop}`);
+    const geom = await evaluate(`(() => {
+      const dialog = document.querySelector('.search-preview-dialog');
+      const backdrop = dialog.parentElement;
+      const dr = dialog.getBoundingClientRect();
+      const br = backdrop.getBoundingClientRect();
+      return {
+        parentTag: backdrop.parentElement.tagName,
+        brTop: br.top, brHeight: br.height, brWidth: br.width,
+        drTop: dr.top, drBottom: dr.bottom, innerHeight, innerWidth
+      };
+    })()`);
+    assert.equal(geom.parentTag, 'BODY', 'search preview backdrop must be a direct child of body');
+    assert.ok(Math.abs(geom.brTop) <= 1 && Math.abs(geom.brHeight - geom.innerHeight) <= 2, `backdrop must cover viewport at scrollTop=${scrollTop}, got ${JSON.stringify(geom)}`);
+    assert.ok(geom.drTop >= 0 && geom.drBottom <= geom.innerHeight + 1, `preview dialog must stay inside viewport at scrollTop=${scrollTop}, got ${JSON.stringify(geom)}`);
+    await onStore('store.closeSearchResultPreview();');
+  }
+  await evaluate("document.querySelector('.app-content').scrollTop = 0;");
+  await cdp('Emulation.setDeviceMetricsOverride', {width: 1440, height: 1100, deviceScaleFactor: 1, mobile: false});
+
   async function pressEnter(keyword) {
     await onStore(`store.searchQuery = ${JSON.stringify(keyword)}; document.querySelector('[x-ref="globalSearchInput"]').dispatchEvent(new KeyboardEvent('keyup', {key: 'Enter', bubbles: true}));`);
   }

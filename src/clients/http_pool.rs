@@ -111,6 +111,133 @@ pub fn update_client() -> Client {
     UPDATE_CLIENT.clone()
 }
 
+/// 判断 IP 地址是否为私网/本机/回环/链路本地/保留段（SSRF 防线）。
+pub fn is_private_ip(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_private_v4(v4),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_private_v4(&v4);
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6.is_multicast()
+                || v6.to_ipv4().is_some_and(|v4| is_private_v4(&v4))
+        }
+    }
+}
+
+fn is_private_v4(v4: &std::net::Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    v4.is_private()
+        || v4.is_loopback()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+        || octets[0] == 0
+        || (octets[0] == 100 && (octets[1] & 0xc0) == 64)
+        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+        || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
+        || octets[0] >= 224
+}
+
+/// 校验并解析公网 HTTPS 端点：返回 `(host, validated_socket_addr)`，
+/// 可用于 `ClientBuilder::resolve` 钉死解析结果防止 DNS Rebinding 与 302 跳转内网。
+pub async fn resolve_public_https_endpoint(
+    endpoint: &str,
+) -> std::result::Result<(String, std::net::SocketAddr), String> {
+    let url = reqwest::Url::parse(endpoint).map_err(|e| format!("端点 URL 无法解析: {e}"))?;
+    if url.scheme() != "https" {
+        return Err("推送端点必须使用 https://".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("推送端点不允许包含凭据".to_string());
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    let host_str = url
+        .host_str()
+        .ok_or_else(|| "推送端点缺少主机名".to_string())?;
+    // `reqwest::Url::host_str()` 对 IPv6 字面量返回带方括号格式（如 `[::1]`），
+    // 必须先剥掉外层方括号才能被 `IpAddr::from_str` 正确识别。
+    let ip_candidate = host_str
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host_str);
+    if let Ok(ip) = ip_candidate.parse::<std::net::IpAddr>() {
+        if is_private_ip(&ip) {
+            return Err("推送端点指向私网或保留 IP 地址".to_string());
+        }
+        return Ok((
+            ip_candidate.to_string(),
+            std::net::SocketAddr::new(ip, port),
+        ));
+    }
+    let lookup = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::net::lookup_host((host_str, port)),
+    )
+    .await
+    .map_err(|_| "解析推送端点 DNS 超时".to_string())?
+    .map_err(|e| format!("解析推送端点 DNS 失败: {e}"))?;
+    let addrs: Vec<std::net::SocketAddr> = lookup.collect();
+    if addrs.is_empty() {
+        return Err("推送端点 DNS 未返回有效地址".to_string());
+    }
+    if addrs.iter().any(|addr| is_private_ip(&addr.ip())) {
+        return Err("推送端点解析到私网或保留地址".to_string());
+    }
+    Ok((host_str.to_string(), addrs[0]))
+}
+
+/// 判断外部 HTTPS 端点是否指向私网/保留地址（失败关闭）。
+pub async fn endpoint_is_private(endpoint: &str) -> bool {
+    resolve_public_https_endpoint(endpoint).await.is_err()
+}
+
+/// 构造钉死已校验公网 IP 且禁止自动重定向的临时客户端，防御 DNS Rebinding 与 302 SSRF。
+pub fn build_pinned_no_redirect_client(
+    host: &str,
+    addr: std::net::SocketAddr,
+    timeout: Duration,
+) -> std::result::Result<Client, reqwest::Error> {
+    client_builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve(host, addr)
+        .build()
+}
+
+static TMDB_IMAGE_CLIENT: LazyLock<Client> = LazyLock::new(|| {
+    client_builder()
+        .timeout(Duration::from_secs(20))
+        .pool_max_idle_per_host(8)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 3 {
+                return attempt.error("图片代理重定向次数过多");
+            }
+            if attempt.url().scheme() == "https"
+                && attempt
+                    .url()
+                    .host_str()
+                    .is_some_and(|host| host.eq_ignore_ascii_case("image.tmdb.org"))
+            {
+                attempt.follow()
+            } else {
+                attempt.error("图片代理拒绝重定向到非 TMDB 主机")
+            }
+        }))
+        .build()
+        .expect("创建 TMDB 图片代理 HTTP 客户端失败")
+});
+
+/// TMDB 图片代理专用客户端：仅允许在 `https://image.tmdb.org` 内重定向。
+pub fn tmdb_image_client() -> Client {
+    TMDB_IMAGE_CLIENT.clone()
+}
+
 /// 幂等请求的瞬时故障重试次数（含首次尝试）。
 const IDEMPOTENT_MAX_ATTEMPTS: u32 = 3;
 /// 首次重试前的等待时间，之后按指数递增。

@@ -260,6 +260,7 @@ fn test_parse_tar_listing_line_extracts_name_and_link_target() {
 }
 
 /// 集成测试：构造含绝对链接目标的符号链接成员归档，verify_archive_members 必须拒绝。
+#[cfg(unix)]
 #[test]
 fn test_verify_archive_members_rejects_absolute_symlink_target() {
     let root = std::env::temp_dir().join(format!(

@@ -10,8 +10,15 @@ pub(super) async fn send_to_aria2(
         fids.push(req.fid);
     }
     fids = normalize_fids(fids);
+    const MAX_SEND_FIDS: usize = 200;
     if fids.is_empty() {
         return Err(AppError::Validation("未选择要下载的文件".to_string()));
+    }
+    if fids.len() > MAX_SEND_FIDS {
+        return Err(AppError::Validation(format!(
+            "单次最多提交 {} 个文件到 Aria2",
+            MAX_SEND_FIDS
+        )));
     }
 
     let settings = state.settings_store.get().await;
@@ -61,10 +68,6 @@ pub(super) async fn list_aria2_tasks(
     let tasks = aria2
         .list_tasks(req.stopped_limit.min(MAX_STOPPED_LIMIT))
         .await?;
-    state
-        .download_monitor
-        .notify_completed_downloads(&tasks.stopped)
-        .await;
 
     let (subscriptions, notifications) = tokio::join!(
         state.subscription_store.list(),
@@ -87,10 +90,6 @@ pub(super) async fn get_aria2_task(
 ) -> Result<Json<Response<Aria2TaskView>>> {
     let aria2 = aria2_client(&state.settings_store.get().await)?;
     let task = aria2.task_status(&gid).await?;
-    state
-        .download_monitor
-        .notify_completed_downloads(std::slice::from_ref(&task))
-        .await;
 
     let (subscriptions, notifications) = tokio::join!(
         state.subscription_store.list(),
@@ -333,50 +332,54 @@ pub(super) async fn browse_aria2_dir(
         ));
     }
 
-    let root = canonical_dir(root)?;
-    let requested = if req.path.trim().is_empty() {
-        root.clone()
-    } else {
-        canonical_dir(req.path.trim())?
-    };
-    if !requested.starts_with(&root) {
-        return Err(AppError::Validation(
-            "只能浏览当前媒体类型 Aria2 下载目录下的路径".to_string(),
-        ));
-    }
-
-    // 目录枚举是阻塞 IO，且 Aria2 下载目录常挂在 NFS/SMB/mergerfs 上：
-    // read_dir + 逐条 file_type()/canonicalize() 在慢挂载上可达数百毫秒到数秒，
-    // 而且条目多时是 O(n) 次 syscall。跑在 tokio worker 上会连带拖住任务队列、
-    // SSE 与下载监控，因此整段移入阻塞线程池。
-    let scan_root = root.clone();
-    let scan_target = requested.clone();
-    let items = tokio::task::spawn_blocking(move || -> Result<Vec<Aria2DirectoryItem>> {
-        let mut items = Vec::new();
-        for entry in std::fs::read_dir(&scan_target)
-            .map_err(|e| AppError::Internal(format!("读取目录失败: {}", e)))?
-        {
-            let entry = entry.map_err(|e| AppError::Internal(format!("读取目录项失败: {}", e)))?;
-            let file_type = entry
-                .file_type()
-                .map_err(|e| AppError::Internal(format!("读取目录项类型失败: {}", e)))?;
-            if !file_type.is_dir() {
-                continue;
-            }
-
-            let path = entry.path();
-            let canonical = match path.canonicalize() {
-                Ok(path) if path.starts_with(&scan_root) => path,
-                _ => continue,
+    // 所有路径规范化、边界校验与目录枚举均在阻塞线程池中完成，避免 NFS/SMB 阻塞 tokio worker；
+    // 对任何越界、不存在或非目录情况统一返回模糊错误，消除宿主机路径存在性预言机。
+    let requested_raw = req.path.trim().to_string();
+    let (root, requested, items) = tokio::task::spawn_blocking(
+        move || -> Result<(PathBuf, PathBuf, Vec<Aria2DirectoryItem>)> {
+            let root = canonical_dir(&root)?;
+            let requested = if requested_raw.is_empty() {
+                root.clone()
+            } else {
+                let candidate = Path::new(&requested_raw);
+                let resolved = candidate
+                    .canonicalize()
+                    .map_err(|_| AppError::Validation("路径无效或超出允许目录范围".to_string()))?;
+                if !resolved.is_dir() || !resolved.starts_with(&root) {
+                    return Err(AppError::Validation(
+                        "路径无效或超出允许目录范围".to_string(),
+                    ));
+                }
+                resolved
             };
-            items.push(Aria2DirectoryItem {
-                name: entry.file_name().to_string_lossy().into_owned(),
-                path: canonical.display().to_string(),
-            });
-        }
-        items.sort_by(|left, right| left.name.cmp(&right.name));
-        Ok(items)
-    })
+
+            let mut items = Vec::new();
+            for entry in std::fs::read_dir(&requested)
+                .map_err(|e| AppError::Internal(format!("读取目录失败: {}", e)))?
+            {
+                let entry =
+                    entry.map_err(|e| AppError::Internal(format!("读取目录项失败: {}", e)))?;
+                // DirEntry::file_type() 不跟随符号链接；非符号链接子目录一定位于已校验的 requested 内，
+                // 无需逐条执行 O(n) canonicalize() syscall。
+                let file_type = entry
+                    .file_type()
+                    .map_err(|e| AppError::Internal(format!("读取目录项类型失败: {}", e)))?;
+                if !file_type.is_dir() {
+                    continue;
+                }
+                let path = entry.path();
+                if !path.starts_with(&root) {
+                    continue;
+                }
+                items.push(Aria2DirectoryItem {
+                    name: entry.file_name().to_string_lossy().into_owned(),
+                    path: path.display().to_string(),
+                });
+            }
+            items.sort_by(|left, right| left.name.cmp(&right.name));
+            Ok((root, requested, items))
+        },
+    )
     .await
     .map_err(|e| AppError::Internal(format!("目录浏览任务失败: {}", e)))??;
 

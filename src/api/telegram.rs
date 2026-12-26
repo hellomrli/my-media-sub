@@ -1,13 +1,51 @@
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::{
-    extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    body::Bytes,
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State},
+    http::{Extensions, HeaderMap, StatusCode},
     routing::{get, post},
     Router,
 };
 
 use crate::services::telegram_bot::{TelegramBotService, TelegramUpdate};
+
+const WEBHOOK_RATE_WINDOW: Duration = Duration::from_secs(60);
+const WEBHOOK_MAX_REQUESTS_PER_WINDOW: usize = 120;
+const WEBHOOK_MAX_TRACKED_KEYS: usize = 4_096;
+
+static WEBHOOK_RATE_LIMITER: LazyLock<Mutex<HashMap<String, VecDeque<Instant>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn webhook_rate_allowed(key: String, now: Instant) -> bool {
+    let mut map = WEBHOOK_RATE_LIMITER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cutoff = now.checked_sub(WEBHOOK_RATE_WINDOW).unwrap_or(now);
+    map.retain(|_, hits| {
+        while hits.front().is_some_and(|t| *t < cutoff) {
+            hits.pop_front();
+        }
+        !hits.is_empty()
+    });
+    if map.len() >= WEBHOOK_MAX_TRACKED_KEYS && !map.contains_key(&key) {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, hits)| hits.front().copied().unwrap_or(now))
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+    }
+    let hits = map.entry(key).or_default();
+    if hits.len() >= WEBHOOK_MAX_REQUESTS_PER_WINDOW {
+        return false;
+    }
+    hits.push_back(now);
+    true
+}
 
 #[derive(Default, serde::Deserialize)]
 struct AuditQuery {
@@ -26,15 +64,30 @@ async fn audits(
 async fn webhook(
     State(service): State<Arc<TelegramBotService>>,
     Path(path_secret): Path<String>,
+    extensions: Extensions,
     headers: HeaderMap,
-    axum::Json(update): axum::Json<TelegramUpdate>,
+    body: Bytes,
 ) -> StatusCode {
+    let rate_key = extensions
+        .get::<ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip().to_string())
+        .unwrap_or_else(|| "direct-webhook".to_string());
+    if !webhook_rate_allowed(rate_key, Instant::now()) {
+        return StatusCode::TOO_MANY_REQUESTS;
+    }
+
+    // 先验证路径与 Header Secret，再反序列化 JSON：
+    // 既避免未认证流量消耗 JSON 解析 CPU，也消除 400 vs 404 的状态码预言机。
     let header_secret = headers
         .get("x-telegram-bot-api-secret-token")
         .and_then(|value| value.to_str().ok());
     if !service.webhook_matches(&path_secret, header_secret).await {
         return StatusCode::NOT_FOUND;
     }
+
+    let Ok(update) = serde_json::from_slice::<TelegramUpdate>(&body) else {
+        return StatusCode::BAD_REQUEST;
+    };
 
     tokio::spawn(async move {
         service.handle_update_bounded(update).await;

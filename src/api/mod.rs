@@ -65,6 +65,11 @@ struct AuthState {
     failures: Arc<Mutex<HashMap<String, VecDeque<Instant>>>>,
 }
 
+/// 60 秒窗口内失败达到该次数后，错误凭据开始返回 429。
+const AUTH_SOFT_BLOCK_THRESHOLD: usize = 5;
+/// 60 秒窗口内失败达到该硬上限后，在凭据校验之前直接返回 429，阻断在线暴力破解。
+const AUTH_HARD_BLOCK_THRESHOLD: usize = 20;
+
 impl AuthState {
     fn new(
         settings_store: Arc<SettingsStore>,
@@ -85,7 +90,18 @@ impl AuthState {
         prune_auth_failures(&mut failures, now);
         failures
             .get(key)
-            .is_some_and(|attempts| attempts.len() >= 5)
+            .is_some_and(|attempts| attempts.len() >= AUTH_SOFT_BLOCK_THRESHOLD)
+    }
+
+    fn is_hard_blocked(&self, key: &str, now: Instant) -> bool {
+        let mut failures = self
+            .failures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        prune_auth_failures(&mut failures, now);
+        failures
+            .get(key)
+            .is_some_and(|attempts| attempts.len() >= AUTH_HARD_BLOCK_THRESHOLD)
     }
 
     fn record_failure(&self, key: String, now: Instant) {
@@ -104,7 +120,14 @@ impl AuthState {
                 failures.remove(&oldest_key);
             }
         }
-        failures.entry(key).or_default().push_back(now);
+        let attempts = failures.entry(key).or_default();
+        if attempts.len() < AUTH_HARD_BLOCK_THRESHOLD {
+            attempts.push_back(now);
+        } else {
+            // 维持最近 60 秒滑动窗，避免已达硬上限的爆破源继续无限增长队列。
+            attempts.pop_front();
+            attempts.push_back(now);
+        }
     }
 
     fn clear(&self, key: &str) {
@@ -151,8 +174,9 @@ fn auth_rate_key(
         .and_then(|value| value.rsplit(',').next())
         .map(str::trim)
         .filter(|value| !value.is_empty() && value.len() <= 128)
-        .unwrap_or("direct-client")
-        .to_string()
+        .map(ToString::to_string)
+        .or_else(|| peer.map(|addr| addr.ip().to_string()))
+        .unwrap_or_else(|| "direct-client".to_string())
 }
 
 async fn basic_auth(State(state): State<AuthState>, req: Request<Body>, next: Next) -> Response {
@@ -161,6 +185,26 @@ async fn basic_auth(State(state): State<AuthState>, req: Request<Body>, next: Ne
     if req.uri().path().starts_with("/api/telegram/webhook/") {
         return next.run(req).await;
     }
+    if req.uri().path() == "/health" {
+        return next.run(req).await;
+    }
+
+    let settings = state.settings_store.get().await;
+
+    // Host 白名单提前至 CSRF 与凭据校验之前：先确认请求 Host（含 absolute-form
+    // URI authority）可信，再用于同源对比，也不消耗凭据比较或登录限流额度。
+    if !request_host_is_allowed(&settings.allowed_hosts, req.uri(), req.headers()) {
+        tracing::warn!(
+            "拒绝 Host 不在白名单内的请求: {} {}",
+            req.headers()
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("<缺失>"),
+            crate::utils::redact_log_path(&req.uri().to_string())
+        );
+        return host_forbidden_response();
+    }
+
     if is_cross_site_state_change(&req) {
         // webhook 已在上方短路，这里仍然脱敏，避免将来调整顺序时泄漏路径密钥。
         tracing::warn!(
@@ -171,27 +215,6 @@ async fn basic_auth(State(state): State<AuthState>, req: Request<Body>, next: Ne
         return forbidden_response();
     }
 
-    if req.uri().path() == "/health" {
-        return next.run(req).await;
-    }
-
-    let settings = state.settings_store.get().await;
-
-    // Host 白名单：配置后拒绝不在列表内的 Host。
-    //
-    // 放在凭据校验之前：这类请求不该消耗一次凭据比较，也不该被计入登录失败限流
-    // （那会让攻击者用伪造 Host 把正常用户打进限流）。
-    if !host_is_allowed(&settings.allowed_hosts, req.headers()) {
-        tracing::warn!(
-            "拒绝 Host 不在白名单内的请求: {} {}",
-            req.headers()
-                .get(header::HOST)
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("<缺失>"),
-            crate::utils::redact_log_path(&req.uri().to_string())
-        );
-        return forbidden_response();
-    }
     let peer = req
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
@@ -199,26 +222,35 @@ async fn basic_auth(State(state): State<AuthState>, req: Request<Body>, next: Ne
     let rate_key = auth_rate_key(req.headers(), peer, settings.trust_proxy_headers);
     let now = Instant::now();
 
-    // 限流**只惩罚凭据错误的请求**，绝不能拦下凭据正确的请求。
-    //
-    // 旧实现在这里先判 `is_blocked` 再校验凭据，于是失败计数一旦饱和，
-    // 携带正确密码/Token 的请求也会被 429 拦下，而清除计数只发生在校验成功之后
-    // （永远到不了），攻击者只要维持约 5 次/分钟的错误请求就能让整个实例不可用。
-    // 反代后 trust_proxy_headers=false 时所有请求共用同一限流键，一人打满即全员锁死。
+    // 两级限流：
+    // 1. 失败 5..20 次之间：错误凭据立即 429，合法凭据仍可通过（防反代共享 IP 被少量试探锁死）；
+    // 2. 失败达到硬上限（20 次/60s）：在凭据校验前直接 429，彻底阻断在线高速暴力破解。
+    if state.is_hard_blocked(&rate_key, now) {
+        return auth_rate_limited_response();
+    }
+
     if let Some(token) = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
     {
-        let Some(scope) = required_token_scope(req.method(), req.uri().path()) else {
-            return record_auth_failure(&state, &rate_key, now);
-        };
-        return if state.token_store.authenticate(token, scope).await {
-            state.clear(&rate_key);
-            next.run(req).await
-        } else {
-            record_auth_failure(&state, &rate_key, now)
+        let required_scope = required_token_scope(req.method(), req.uri().path());
+        return match state
+            .token_store
+            .authenticate_outcome(token, required_scope)
+            .await
+        {
+            crate::store::automation_token::TokenAuthOutcome::Authorized => {
+                state.clear(&rate_key);
+                next.run(req).await
+            }
+            crate::store::automation_token::TokenAuthOutcome::InsufficientScope => {
+                insufficient_scope_response()
+            }
+            crate::store::automation_token::TokenAuthOutcome::Invalid => {
+                record_auth_failure(&state, &rate_key, now)
+            }
         };
     }
 
@@ -264,11 +296,14 @@ async fn basic_auth(State(state): State<AuthState>, req: Request<Body>, next: Ne
 /// 这个函数只在凭据校验**失败之后**被调用，因此携带正确凭据的请求永远不会
 /// 被限流拦住——这正是修复未认证 DoS 的关键。
 fn record_auth_failure(state: &AuthState, rate_key: &str, now: Instant) -> Response {
-    if state.is_blocked(rate_key, now) {
-        return auth_rate_limited_response();
-    }
+    let blocked = state.is_blocked(rate_key, now);
+    // 即使已进入软封锁，仍持续累计错误尝试以触发硬暴力破解上限（AUTH_HARD_BLOCK_THRESHOLD）。
     state.record_failure(rate_key.to_string(), now);
-    unauthorized_response()
+    if blocked {
+        auth_rate_limited_response()
+    } else {
+        unauthorized_response()
+    }
 }
 
 pub(crate) fn is_default_app_password(password: &str) -> bool {
@@ -297,7 +332,7 @@ pub(crate) fn required_token_scope(method: &Method, path: &str) -> Option<&'stat
         Some(if read { "jobs:read" } else { "jobs:write" })
     } else if read && path.starts_with("/api/images/") {
         Some("read")
-    } else if path == "/api/quark/signin" {
+    } else if method == Method::POST && path == "/api/quark/signin" {
         Some("quark:signin")
     } else if path.starts_with("/api/notifications") {
         Some(if read {
@@ -305,11 +340,16 @@ pub(crate) fn required_token_scope(method: &Method, path: &str) -> Option<&'stat
         } else {
             "notifications:write"
         })
-    } else if path.starts_with("/api/diagnostics")
-        || path.starts_with("/api/telegram/audits")
-        || path == "/metrics"
+    } else if read
+        && (path.starts_with("/api/diagnostics")
+            || path.starts_with("/api/telegram/audits")
+            || path == "/api/push/diagnostics"
+            || path == "/metrics")
     {
         Some("diagnostics:read")
+    } else if path == "/api/drive/aria2/browse" || path.starts_with("/api/drive/aria2/browse/") {
+        // 宿主机目录浏览仅对管理员 Basic Auth 开放，不向自动化 Token 暴露。
+        None
     } else if read
         && TOKEN_READ_PATH_PREFIXES
             .iter()
@@ -329,7 +369,6 @@ const TOKEN_READ_PATH_PREFIXES: &[&str] = &[
     "/api/metadata/",
     "/api/push/",
     "/api/drive/",
-    "/api/utils/",
 ];
 
 fn auth_rate_limited_response() -> Response {
@@ -363,6 +402,22 @@ fn forbidden_response() -> Response {
         StatusCode::FORBIDDEN,
         "csrf_forbidden",
         "拒绝跨站状态修改请求",
+    )
+}
+
+fn host_forbidden_response() -> Response {
+    json_error_response(
+        StatusCode::FORBIDDEN,
+        "host_forbidden",
+        "拒绝访问：请求 Host 不在允许白名单内",
+    )
+}
+
+fn insufficient_scope_response() -> Response {
+    json_error_response(
+        StatusCode::FORBIDDEN,
+        "insufficient_scope",
+        "当前自动化 Token 权限不足，无法访问此接口",
     )
 }
 
@@ -501,6 +556,26 @@ pub(crate) fn host_is_allowed(allowed: &[String], headers: &HeaderMap) -> bool {
         normalize_host_entry(entry)
             .is_some_and(|candidate| candidate == host || candidate == host_without_port)
     })
+}
+
+/// 同时校验 `Host` 头与 `absolute-form` 请求行中的 URI authority。
+pub(crate) fn request_host_is_allowed(
+    allowed: &[String],
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+) -> bool {
+    if let Some(authority) = uri.authority() {
+        let Some(uri_host) = normalize_host(authority.as_str()) else {
+            return false;
+        };
+        let Some(header_host) = request_host(headers) else {
+            return false;
+        };
+        if strip_port(&uri_host) != strip_port(&header_host) {
+            return false;
+        }
+    }
+    host_is_allowed(allowed, headers)
 }
 
 /// 去掉 authority 里的端口。IPv6 字面量带方括号（`[::1]:56001`），不能简单按
@@ -741,12 +816,12 @@ pub fn create_app(context: Arc<AppContext>) -> Router {
         .merge(utils::routes())
         .route("/api/{*path}", any(api_not_found))
         .fallback_service(serve_static)
+        .layer(middleware::from_fn(normalize_api_error_response))
+        .layer(middleware::from_fn_with_state(auth_state, basic_auth))
         .layer(middleware::from_fn_with_state(
             context.settings_store.clone(),
             security_headers,
         ))
-        .layer(middleware::from_fn(normalize_api_error_response))
-        .layer(middleware::from_fn_with_state(auth_state, basic_auth))
         .layer(middleware::from_fn(request_context))
         .layer(CompressionLayer::new())
 }
@@ -1019,5 +1094,24 @@ mod tests {
         assert_eq!(strip_port("[::1]:56001"), "[::1]");
         assert_eq!(strip_port("example.com:443"), "example.com");
         assert_eq!(strip_port("example.com"), "example.com");
+    }
+
+    #[test]
+    fn host_allowlist_rejects_mismatched_absolute_form_authority() {
+        let allowed = vec!["media.example.com".to_string()];
+        let mismatched: axum::http::Uri = "http://evil.example/api/subscriptions".parse().unwrap();
+        assert!(!request_host_is_allowed(
+            &allowed,
+            &mismatched,
+            &host_headers(Some("media.example.com"))
+        ));
+        let matched: axum::http::Uri = "http://media.example.com/api/subscriptions"
+            .parse()
+            .unwrap();
+        assert!(request_host_is_allowed(
+            &allowed,
+            &matched,
+            &host_headers(Some("media.example.com"))
+        ));
     }
 }

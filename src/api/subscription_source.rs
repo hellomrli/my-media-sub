@@ -281,12 +281,19 @@ async fn probe_top_candidates(
     cookie: &str,
     now_ms: i64,
 ) {
+    const MAX_CONCURRENT_CANDIDATE_PROBES: usize = 8;
     let probe_count = candidates.len().min(AUTO_PROBE_CANDIDATE_LIMIT);
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CANDIDATE_PROBES));
     let mut tasks = JoinSet::new();
     for (index, candidate) in candidates.iter().take(probe_count).cloned().enumerate() {
         let pansou_url = pansou_url.to_string();
         let cookie = cookie.to_string();
+        let semaphore = Arc::clone(&semaphore);
         tasks.spawn(async move {
+            let _permit = semaphore
+                .acquire_owned()
+                .await
+                .expect("换源候选探测并发信号量不会关闭");
             let redacted_url = crate::utils::redact_url(&candidate.url);
             let service = source_switch_service(&pansou_url, &cookie);
             let result = tokio::time::timeout(

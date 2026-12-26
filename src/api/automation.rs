@@ -223,9 +223,30 @@ async fn retry_stage(
         ));
     }
 
+    // 前置条件先于落盘校验，避免条件不满足提前返回时遗留僵尸 Retrying 事件。
+    if original.job_id.is_none() {
+        if !matches!(
+            original.stage,
+            AutomationStage::SourceCheck | AutomationStage::FileFilter
+        ) {
+            return Err(AppError::Validation(
+                "该阶段没有可安全重试的后台任务".to_string(),
+            ));
+        }
+        if original.subscription_id.is_none() {
+            return Err(AppError::Validation("事件缺少订阅 ID".to_string()));
+        }
+    }
+
     let now = crate::utils::unix_now();
+    let unique = uuid::Uuid::new_v4().simple().to_string();
     let mut retry_event = AutomationEvent::new(
-        format!("{}:retry:{}", original.id, original.attempt + 1),
+        format!(
+            "{}:retry:{}:{}",
+            original.id,
+            original.attempt + 1,
+            &unique[..8]
+        ),
         original.correlation_id.clone(),
         original.stage,
         AutomationStatus::Retrying,

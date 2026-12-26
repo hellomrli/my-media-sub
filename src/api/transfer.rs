@@ -41,6 +41,13 @@ async fn transfer_share(
     State(state): State<Arc<TransferState>>,
     Json(mut req): Json<TransferRequest>,
 ) -> Result<impl IntoResponse> {
+    if req.url.trim().is_empty() {
+        return Err(AppError::Validation("分享链接不能为空".to_string()));
+    }
+    let settings = state.settings_store.get().await;
+    if settings.quark_cookie.trim().is_empty() {
+        return Err(AppError::Validation("未配置夸克 Cookie".to_string()));
+    }
     if let Some(options) = req.save_options.as_mut() {
         if options.title.trim().is_empty() {
             return Err(AppError::Validation("媒体名称不能为空".to_string()));
@@ -54,10 +61,6 @@ async fn transfer_share(
             || options.file_ids.iter().any(|id| id.trim().is_empty())
         {
             return Err(AppError::Validation("资源文件选择无效".to_string()));
-        }
-        let settings = state.settings_store.get().await;
-        if settings.quark_cookie.trim().is_empty() {
-            return Err(AppError::Validation("未配置夸克 Cookie".to_string()));
         }
         if options.sync_download_enabled && settings.aria2_rpc_url.trim().is_empty() {
             return Err(AppError::Validation(

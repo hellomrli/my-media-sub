@@ -156,6 +156,7 @@
         try {
           const result = await apiData('/api/backups/restore', {
             method: 'POST', headers: {'Content-Type': 'application/json'},
+            timeout: 0,
             body: JSON.stringify({archive: this.backupArchive, confirmation: this.restoreConfirmation})
           });
           this.showNotification('success', result.message || '备份已暂存，请重启服务完成恢复');

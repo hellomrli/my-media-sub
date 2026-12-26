@@ -24,14 +24,13 @@ async fn main() -> Result<()> {
     let job_queue = context.job_queue.clone();
     let app = my_media_sub::api::create_app(context);
 
-    let addr = std::net::SocketAddr::from((
-        config
-            .server
-            .host
-            .parse::<std::net::IpAddr>()
-            .unwrap_or_else(|_| std::net::IpAddr::V4(std::net::Ipv4Addr::new(0, 0, 0, 0))),
-        config.server.port,
-    ));
+    let ip: std::net::IpAddr = config.server.host.parse().map_err(|e| {
+        my_media_sub::error::AppError::Config(format!(
+            "Invalid SERVER_HOST '{}': {}",
+            config.server.host, e
+        ))
+    })?;
+    let addr = std::net::SocketAddr::from((ip, config.server.port));
 
     tracing::info!("🚀 Server starting on http://{}", addr);
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -65,17 +64,27 @@ async fn main() -> Result<()> {
     if restart_requested.load(Ordering::Acquire) {
         if let Some(plan) = my_media_sub::restart::take_request() {
             tracing::info!("升级完成，正在启动新版本服务");
-            // exec 成功时不会返回；失败必须退出进程，让 systemd / 容器重启策略
-            // 拉起新版本，绝不能留下一个不再监听端口的存活进程。
-            // 注意不能用 unwrap_err()：Unix 实现恒返回 Err，但
-            // `#[cfg(not(unix))]` 实现在 spawn 成功时返回 Ok，那时 unwrap_err 会
-            // panic 并以 101 退出，而不是这里期望的 exit(1)。
-            let error = match my_media_sub::restart::execute(plan) {
-                Ok(()) => "重启进程返回成功但没有替换进程".to_string(),
-                Err(error) => error.to_string(),
-            };
-            tracing::error!("启动新版本失败，进程退出交由外部拉起: {}", error);
-            std::process::exit(1);
+            // Unix 下 exec 成功时不会返回；非 Unix 下 spawn 新进程成功返回 Ok(())。
+            match my_media_sub::restart::execute(plan) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        tracing::error!(
+                            "启动新版本失败：exec 返回成功但没有替换进程，退出交由外部拉起"
+                        );
+                        std::process::exit(1);
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        tracing::info!("已拉起新版本进程，当前进程正常退出");
+                        return Ok(());
+                    }
+                }
+                Err(error) => {
+                    tracing::error!("启动新版本失败，进程退出交由外部拉起: {}", error);
+                    std::process::exit(1);
+                }
+            }
         }
         tracing::error!("已请求重启但没有可执行的重启计划，进程退出交由外部拉起");
         std::process::exit(1);

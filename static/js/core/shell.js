@@ -49,6 +49,58 @@
       await this.handlePwaShortcut();
     },
 
+    closeTopDialog() {
+      if (this.showDangerConfirmDialog) {
+        this.resolveDangerConfirmation(false);
+        return true;
+      }
+      if (this.showAria2DirDialog) {
+        this.showAria2DirDialog = false;
+        return true;
+      }
+      if (this.showTransferModal) {
+        if (typeof this.closeTransferModal === 'function') this.closeTransferModal();
+        else {
+          this.showTransferModal = false;
+          this.transferingForSubscription = false;
+        }
+        return true;
+      }
+      if (this.showSubscriptionDialog) {
+        this.showSubscriptionDialog = false;
+        return true;
+      }
+      if (this.showSearchResultPreview) {
+        if (typeof this.closeSearchResultPreview === 'function') this.closeSearchResultPreview();
+        else this.showSearchResultPreview = false;
+        return true;
+      }
+      if (this.showSourceSwitchDialog) {
+        if (typeof this.closeSourceSwitchDialog === 'function') this.closeSourceSwitchDialog();
+        else this.showSourceSwitchDialog = false;
+        return true;
+      }
+      if (this.showManualMetadataDialog) {
+        if (typeof this.closeManualMetadataDialog === 'function') this.closeManualMetadataDialog();
+        else this.showManualMetadataDialog = false;
+        return true;
+      }
+      if (this.showNewFolderModal) {
+        this.showNewFolderModal = false;
+        return true;
+      }
+      if (this.showJobDetailDialog) {
+        this.showJobDetailDialog = false;
+        return true;
+      }
+      if (this.showUpdateProgressDialog) {
+        if (typeof this.closeUpdateProgressDialog === 'function') this.closeUpdateProgressDialog();
+        else this.showUpdateProgressDialog = false;
+        return true;
+      }
+      return false;
+    },
+
     setupGlobalShortcuts() {
       this.listenLifecycle('global-shortcuts', window, 'keydown', event => {
         const target = event.target;
@@ -58,7 +110,7 @@
           this.selectTab('search');
           this.$nextTick(() => this.$refs.globalSearchInput && this.$refs.globalSearchInput.focus());
         }
-        if (event.key === 'Escape' && this.showDangerConfirmDialog) this.resolveDangerConfirmation(false);
+        if (event.key === 'Escape') this.closeTopDialog();
       });
     },
 
@@ -189,6 +241,7 @@
       // $nextTick alone can still target a hidden dialog and silently do nothing.
       this.$nextTick(() => window.requestAnimationFrame(() => {
         if (!dialog.isConnected || !dialog.getClientRects().length) return;
+        dialog.scrollTop = 0;
         const target = initialFocus && initialFocus.getClientRects().length ? initialFocus : dialog;
         target.focus({preventScroll: true});
       }));

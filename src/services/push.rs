@@ -789,7 +789,32 @@ impl PushService {
                 }
             };
 
-            let response = http_pool::medium_client()
+            // 发送前复检 DNS 并钉死已校验的公网地址，同时禁止重定向，防御 DNS Rebinding 与 302 内网 SSRF。
+            let (pinned_host, pinned_addr) =
+                match http_pool::resolve_public_https_endpoint(&subscription.endpoint).await {
+                    Ok(resolved) => resolved,
+                    Err(reason) => {
+                        tracing::warn!(
+                            "Browser Push 端点安全校验未通过，跳过发送: {} ({})",
+                            sanitize_push_error(&subscription.endpoint),
+                            reason
+                        );
+                        continue;
+                    }
+                };
+            let push_client = match http_pool::build_pinned_no_redirect_client(
+                &pinned_host,
+                pinned_addr,
+                std::time::Duration::from_secs(20),
+            ) {
+                Ok(client) => client,
+                Err(error) => {
+                    tracing::warn!("构造 Browser Push 客户端失败: {error}");
+                    continue;
+                }
+            };
+
+            let response = push_client
                 .post(&subscription.endpoint)
                 .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
                 .header(reqwest::header::CONTENT_ENCODING, "aes128gcm")
@@ -809,11 +834,20 @@ impl PushService {
                     );
                     gone_endpoints.push(subscription.endpoint.clone());
                 }
-                Ok(response) => {
-                    // 读一次 body 便于排查（上限 512 字节，避免上游返回大页面）。
+                Ok(mut response) => {
+                    // 流式读取最多 4 KiB 便于排查，避免上游返回超大页面造成内存放大。
                     let status = response.status();
-                    let body = response.text().await.unwrap_or_default();
-                    let body: String = body.chars().take(512).collect();
+                    let mut raw = Vec::new();
+                    while raw.len() < 4096 {
+                        match response.chunk().await {
+                            Ok(Some(chunk)) => {
+                                let remaining = 4096 - raw.len();
+                                raw.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                            }
+                            _ => break,
+                        }
+                    }
+                    let body: String = String::from_utf8_lossy(&raw).chars().take(512).collect();
                     tracing::warn!(
                         "Browser Push 发送失败（{}）: {}",
                         status,

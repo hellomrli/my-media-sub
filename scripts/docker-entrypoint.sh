@@ -75,8 +75,14 @@ install_image_payload() {
     return 1
   fi
   if ! mv -f "${binary_stage}" "${RUNTIME_BINARY}"; then
-    rm -rf "${STATIC_DIR}"
-    if [ "${had_static}" = "1" ]; then mv "${static_backup}" "${STATIC_DIR}" || true; fi
+    local failed_static="${static_parent}/.${static_name}.failed-${token}"
+    if mv "${STATIC_DIR}" "${failed_static}" 2>/dev/null; then
+      if [ "${had_static}" = "1" ]; then mv "${static_backup}" "${STATIC_DIR}" || true; fi
+      rm -rf "${failed_static}"
+    else
+      rm -rf "${STATIC_DIR}"
+      if [ "${had_static}" = "1" ]; then mv "${static_backup}" "${STATIC_DIR}" || true; fi
+    fi
     if [ "${had_binary}" = "1" ]; then mv -f "${binary_backup}" "${RUNTIME_BINARY}" || true; fi
     return 1
   fi
